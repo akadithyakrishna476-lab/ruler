@@ -46,6 +46,47 @@ void main() {
     expect(await service.getJson('/health'), {'status': 'healthy'});
   });
 
+  test('pose sequence 422 logs response body and observation count', () async {
+    final previousDebugPrint = debugPrint;
+    final logs = <String>[];
+    debugPrint = (message, {wrapWidth}) {
+      if (message != null) logs.add(message);
+    };
+    addTearDown(() => debugPrint = previousDebugPrint);
+
+    const responseBody =
+        '{"success":false,"message":"No takeoff was detected."}';
+    final service = ApiService(
+      baseUrl: 'http://127.0.0.1:8000',
+      client: MockClient((_) async => http.Response(responseBody, 422)),
+    );
+
+    await expectLater(
+      service.postJson(
+        '/api/fitness-assessment/analyze-pose-sequence',
+        body: {
+          'test_id': 'vertical_jump',
+          'detector': 'mediapipe_android_blazepose',
+          'observations': List.generate(12, (_) => <String, dynamic>{}),
+        },
+      ),
+      throwsA(
+        isA<ApiException>()
+            .having((error) => error.statusCode, 'statusCode', 422)
+            .having(
+              (error) => error.message,
+              'message',
+              'No takeoff was detected.',
+            ),
+      ),
+    );
+
+    expect(logs, hasLength(1));
+    expect(logs.single, contains('HTTP 422'));
+    expect(logs.single, contains('observations=12'));
+    expect(logs.single, contains(responseBody));
+  });
+
   test(
     'malformed successful response is not accepted as a health result',
     () async {

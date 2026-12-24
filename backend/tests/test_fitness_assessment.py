@@ -1,4 +1,5 @@
 import base64
+import json
 import os
 import sys
 import tempfile
@@ -16,6 +17,7 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 from app.services.fitness_algorithms import (  # noqa: E402
+    analyze_sit_and_reach_sequence,
     analyze_vertical_jump_sequence,
     analyze_y_balance_sequence,
     build_feedback,
@@ -37,6 +39,15 @@ from app.services import vision_service  # noqa: E402
 
 
 class TestFitnessCatalogAndAlgorithms(unittest.TestCase):
+    @staticmethod
+    def _sit_and_reach_calibration_anchors():
+        return {
+            "left_ankle": {"x": 0.78, "y": 0.68},
+            "right_ankle": {"x": 0.785, "y": 0.68},
+            "left_foot_index": {"x": 0.82, "y": 0.70},
+            "right_foot_index": {"x": 0.825, "y": 0.70},
+        }
+
     def test_pose_model_default_path_is_backend_relative_and_exists(self):
         get_settings.cache_clear()
         try:
@@ -308,6 +319,299 @@ class TestFitnessCatalogAndAlgorithms(unittest.TestCase):
         self.assertTrue(cal["calibrated"])
         self.assertEqual(cal["reach_cm"], 43.0)
 
+    @staticmethod
+    def _sit_and_reach_observations(wrist_xs=None):
+        wrist_xs = wrist_xs or [
+            0.70,
+            0.70,
+            0.70,
+            0.72,
+            0.77,
+            0.82,
+            0.87,
+            0.92,
+            0.94,
+            0.94,
+            0.94,
+            0.94,
+        ]
+        observations = []
+        for index, wrist_x in enumerate(wrist_xs):
+            landmarks = {}
+            for side, shoulder_x, hip_x, knee_x, ankle_x, toe_x in (
+                ("left", 0.40, 0.42, 0.60, 0.78, 0.82),
+                ("right", 0.405, 0.425, 0.605, 0.785, 0.825),
+            ):
+                landmarks.update(
+                    {
+                        f"{side}_shoulder": {
+                            "x": shoulder_x,
+                            "y": 0.35,
+                            "visibility": 0.95,
+                        },
+                        f"{side}_hip": {
+                            "x": hip_x,
+                            "y": 0.66,
+                            "visibility": 0.95,
+                        },
+                        f"{side}_knee": {
+                            "x": knee_x,
+                            "y": 0.67,
+                            "visibility": 0.95,
+                        },
+                        f"{side}_ankle": {
+                            "x": ankle_x,
+                            "y": 0.68,
+                            "visibility": 0.95,
+                        },
+                        f"{side}_foot_index": {
+                            "x": toe_x,
+                            "y": 0.70,
+                            "visibility": 0.95,
+                        },
+                        f"{side}_wrist": {
+                            "x": wrist_x + (0.002 if side == "right" else 0),
+                            "y": 0.68,
+                            "visibility": 0.95,
+                        },
+                    }
+                )
+            observations.append(
+                {
+                    "timestamp_ms": index * 100,
+                    "landmarks": landmarks,
+                    "frame_quality": {"ok": True},
+                }
+            )
+        return observations
+
+    @classmethod
+    def _sit_and_reach_profile_observations(cls):
+        observations = cls._sit_and_reach_observations()
+        for index, observation in enumerate(observations):
+            landmarks = observation["landmarks"]
+            landmarks["nose"] = {
+                "x": 0.40,
+                "y": 0.18,
+                "visibility": 0.95,
+                "world_x": 0.0,
+                "world_y": 0.60,
+                "world_z": 0.0,
+            }
+            wrist_z = 0.85 + min(index, 8) * 0.05
+            for side in ("left", "right"):
+                world_points = {
+                    "shoulder": (0.0, 0.45, 0.0),
+                    "hip": (0.0, 0.0, 0.0),
+                    "knee": (0.0, 0.0, 0.50),
+                    "ankle": (0.0, 0.0, 0.95),
+                    "foot_index": (0.0, 0.0, 1.05),
+                    "wrist": (0.0, 0.0, wrist_z),
+                }
+                for part, (world_x, world_y, world_z) in world_points.items():
+                    landmarks[f"{side}_{part}"].update(
+                        {
+                            "world_x": world_x,
+                            "world_y": world_y,
+                            "world_z": world_z,
+                        }
+                    )
+        return observations
+
+    def test_sit_and_reach_uses_ruler_scale_and_toe_plane(self):
+        result = analyze_sit_and_reach_sequence(
+            self._sit_and_reach_observations(),
+            ruler_zero_x=0.50,
+            ruler_mark_x=0.70,
+            ruler_span_cm=10.0,
+            calibration_anchors=self._sit_and_reach_calibration_anchors(),
+        )
+
+        self.assertTrue(result["calibrated"])
+        self.assertTrue(result["detected"])
+        self.assertEqual(result["reach_cm"], 6.1)
+        self.assertEqual(result["maximum_reach_cm"], 6.1)
+        self.assertEqual(result["measurement_method"], "mediapipe_wrist_proxy_and_ruler_scale")
+        self.assertIn("toe reference plane", result["measurement_convention"])
+        self.assertIn("not fingertips", result["measurement_convention"])
+
+    def test_sit_and_reach_profile_height_estimate_is_low_confidence(self):
+        result = analyze_sit_and_reach_sequence(
+            self._sit_and_reach_profile_observations(),
+            profile_height_cm=165.0,
+        )
+
+        self.assertFalse(result["calibrated"])
+        self.assertEqual(result["reach_cm"], 20.0)
+        self.assertEqual(result["measurement_confidence"], "low")
+        self.assertFalse(result["measurement_accuracy_validated"])
+        self.assertEqual(
+            result["measurement_method"],
+            "mediapipe_world_landmarks_profile_height_adjusted",
+        )
+        self.assertIn("not physically validated", result["scale_estimation"]["confidence_note"])
+
+    def test_sit_and_reach_profile_estimate_rejects_inconsistent_height_scale(self):
+        with self.assertRaisesRegex(ValueError, "disagree too much"):
+            analyze_sit_and_reach_sequence(
+                self._sit_and_reach_profile_observations(),
+                profile_height_cm=230.0,
+            )
+
+    def test_sit_and_reach_rejects_bad_calibration_posture_and_incomplete_reach(self):
+        observations = self._sit_and_reach_observations()
+        with self.assertRaisesRegex(ValueError, "too close"):
+            analyze_sit_and_reach_sequence(
+                observations,
+                0.50,
+                0.505,
+                10.0,
+                calibration_anchors=self._sit_and_reach_calibration_anchors(),
+            )
+
+        bent_knee = self._sit_and_reach_observations()
+        bent_knee[0]["landmarks"]["left_knee"]["x"] = 0.72
+        bent_knee[0]["landmarks"]["left_knee"]["y"] = 0.76
+        with self.assertRaisesRegex(ValueError, "knees straight"):
+            analyze_sit_and_reach_sequence(
+                bent_knee,
+                0.50,
+                0.70,
+                10.0,
+                calibration_anchors=self._sit_and_reach_calibration_anchors(),
+            )
+
+        no_reach = self._sit_and_reach_observations([0.70] * 12)
+        with self.assertRaisesRegex(ValueError, "forward reaching movement"):
+            analyze_sit_and_reach_sequence(
+                no_reach,
+                0.50,
+                0.70,
+                10.0,
+                calibration_anchors=self._sit_and_reach_calibration_anchors(),
+            )
+
+        missing_landmark = self._sit_and_reach_observations()
+        del missing_landmark[4]["landmarks"]["left_wrist"]
+        del missing_landmark[4]["landmarks"]["right_wrist"]
+        with self.assertRaisesRegex(ValueError, "at least one wrist"):
+            analyze_sit_and_reach_sequence(
+                missing_landmark,
+                0.50,
+                0.70,
+                10.0,
+                calibration_anchors=self._sit_and_reach_calibration_anchors(),
+            )
+
+    def test_sit_and_reach_accepts_one_reliable_side_profile_and_wrist(self):
+        observations = self._sit_and_reach_observations()
+        for observation in observations:
+            landmarks = observation["landmarks"]
+            for name in (
+                "right_shoulder",
+                "right_hip",
+                "right_knee",
+                "right_ankle",
+                "right_foot_index",
+                "left_wrist",
+            ):
+                landmarks.pop(name, None)
+            landmarks["right_wrist"]["visibility"] = 0.95
+            for name in (
+                "left_ankle",
+                "left_foot_index",
+            ):
+                landmarks[name]["visibility"] = 0.95
+
+        anchors = {
+            "left_ankle": {"x": 0.78, "y": 0.68},
+            "left_foot_index": {"x": 0.82, "y": 0.70},
+        }
+        result = analyze_sit_and_reach_sequence(
+            observations,
+            ruler_zero_x=0.50,
+            ruler_mark_x=0.70,
+            ruler_span_cm=10.0,
+            calibration_anchors=anchors,
+        )
+        self.assertTrue(result["detected"])
+        self.assertEqual(result["tracked_frame_count"], len(observations))
+
+    def test_sit_and_reach_requires_a_brief_hold_at_maximum(self):
+        observations = self._sit_and_reach_observations(
+            [0.70, 0.70, 0.70, 0.72, 0.77, 0.82, 0.87, 0.92, 0.94, 0.95, 0.96, 0.97]
+        )
+        with self.assertRaisesRegex(ValueError, "Hold your maximum"):
+            analyze_sit_and_reach_sequence(
+                observations,
+                0.50,
+                0.70,
+                10.0,
+                calibration_anchors=self._sit_and_reach_calibration_anchors(),
+            )
+
+    def test_sit_and_reach_rejects_bad_seated_start_and_separated_hands(self):
+        leaning_start = self._sit_and_reach_observations()
+        leaning_start[0]["landmarks"]["left_shoulder"]["y"] = 0.75
+        leaning_start[0]["landmarks"]["right_shoulder"]["y"] = 0.75
+        with self.assertRaisesRegex(ValueError, "Sit upright"):
+            analyze_sit_and_reach_sequence(
+                leaning_start,
+                0.50,
+                0.70,
+                10.0,
+                calibration_anchors=self._sit_and_reach_calibration_anchors(),
+            )
+
+        separated_hands = self._sit_and_reach_observations()
+        for observation in separated_hands:
+            observation["landmarks"]["right_wrist"]["x"] += 0.1
+        with self.assertRaisesRegex(ValueError, "hands together"):
+            analyze_sit_and_reach_sequence(
+                separated_hands,
+                0.50,
+                0.70,
+                10.0,
+                calibration_anchors=self._sit_and_reach_calibration_anchors(),
+            )
+
+    def test_sit_and_reach_rejects_camera_or_foot_position_shift(self):
+        shifted = self._sit_and_reach_observations()
+        for observation in shifted:
+            for name in (
+                "left_ankle",
+                "right_ankle",
+                "left_foot_index",
+                "right_foot_index",
+            ):
+                observation["landmarks"][name]["x"] += 0.08
+
+        with self.assertRaisesRegex(ValueError, "framing or seated position changed"):
+            analyze_sit_and_reach_sequence(
+                shifted,
+                0.50,
+                0.70,
+                10.0,
+                calibration_anchors=self._sit_and_reach_calibration_anchors(),
+            )
+
+        moved_mid_attempt = self._sit_and_reach_observations()
+        for name in (
+            "left_ankle",
+            "right_ankle",
+            "left_foot_index",
+            "right_foot_index",
+        ):
+            moved_mid_attempt[8]["landmarks"][name]["x"] += 0.08
+        with self.assertRaisesRegex(ValueError, "camera moved or your feet shifted"):
+            analyze_sit_and_reach_sequence(
+                moved_mid_attempt,
+                0.50,
+                0.70,
+                10.0,
+                calibration_anchors=self._sit_and_reach_calibration_anchors(),
+            )
+
     def test_ruler_drop_physics_and_frame_timing(self):
         physics = calculate_ruler_drop_reaction_time(drop_distance_cm=20.0)
         self.assertEqual(physics["unit"], "ms")
@@ -357,6 +661,37 @@ class TestFitnessCatalogAndAlgorithms(unittest.TestCase):
         bent_knee["right_knee"] = {"x": 0.65, "y": 0.6, "visibility": 0.95}
         sr = evaluate_posture_for_test("sit_and_reach", bent_knee)
         self.assertFalse(sr["positioning_passed"])
+
+        side_profile = {
+            "left_shoulder": {"x": 0.4, "y": 0.35, "visibility": 0.9},
+            "left_hip": {"x": 0.42, "y": 0.66, "visibility": 0.9},
+            "left_knee": {"x": 0.6, "y": 0.67, "visibility": 0.9},
+            "left_ankle": {"x": 0.78, "y": 0.68, "visibility": 0.9},
+            "left_foot_index": {"x": 0.82, "y": 0.70, "visibility": 0.9},
+            "right_wrist": {"x": 0.7, "y": 0.68, "visibility": 0.9},
+        }
+        side_view = evaluate_posture_for_test("sit_and_reach", side_profile)
+        self.assertTrue(side_view["positioning_passed"])
+        self.assertTrue(side_view["required_landmarks_visible"])
+        self.assertNotIn("elbow", side_view["unreliable_landmarks"])
+
+        response = TestClient(app).post(
+            "/api/fitness-assessment/verify-frame",
+            json={"test_id": "sit_and_reach", "landmarks": side_profile},
+        )
+        self.assertEqual(response.status_code, 200)
+        frame_data = response.json()["data"]
+        self.assertTrue(frame_data["positioning_passed"])
+        self.assertTrue(frame_data["required_landmarks_visible"])
+        self.assertFalse(frame_data["full_body_visible"])
+        self.assertNotIn("elbow", frame_data["unreliable_landmarks"])
+
+        side_profile["left_knee"]["visibility"] = 0.4
+        low_confidence = evaluate_posture_for_test(
+            "sit_and_reach", side_profile
+        )
+        self.assertFalse(low_confidence["positioning_passed"])
+        self.assertFalse(low_confidence["required_landmarks_visible"])
 
         # Wall toss passes when both wrists are visible.
         wt = evaluate_posture_for_test("wall_toss", standing_landmarks)
@@ -571,6 +906,116 @@ class TestFitnessCatalogAndAlgorithms(unittest.TestCase):
             "Pose Landmarker is not configured.",
         )
         self.assertNotIn("data", response.json())
+
+    def test_sit_and_reach_endpoint_returns_calibrated_wrist_proxy_result(self):
+        response = TestClient(app).post(
+            "/api/fitness-assessment/analyze-sit-and-reach",
+            json={
+                "observations": self._sit_and_reach_observations(),
+                "ruler_zero_x": 0.50,
+                "ruler_mark_x": 0.70,
+                "ruler_span_cm": 10.0,
+                "calibration_anchors": self._sit_and_reach_calibration_anchors(),
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["data"]
+        self.assertTrue(data["ai_assessment"])
+        self.assertTrue(data["calibrated"])
+        self.assertEqual(data["test_id"], "sit_and_reach")
+        self.assertEqual(data["result_value"], 6.1)
+        self.assertEqual(data["maximum_reach_cm"], 6.1)
+        self.assertEqual(data["unit"], "cm")
+
+    def test_sit_and_reach_endpoint_returns_explicit_low_confidence_estimate(self):
+        response = TestClient(app).post(
+            "/api/fitness-assessment/analyze-sit-and-reach",
+            json={
+                "observations": self._sit_and_reach_profile_observations(),
+                "profile_height_cm": 165.0,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["data"]
+        self.assertFalse(data["calibrated"])
+        self.assertEqual(data["measurement_confidence"], "low")
+        self.assertFalse(data["measurement_accuracy_validated"])
+        self.assertIn("not physically validated", data["measurement_confidence_note"])
+
+    def test_sit_and_reach_endpoint_does_not_return_a_score_after_failed_calibration(self):
+        response = TestClient(app).post(
+            "/api/fitness-assessment/analyze-sit-and-reach",
+            json={
+                "observations": self._sit_and_reach_observations(),
+                "ruler_zero_x": 0.50,
+                "ruler_mark_x": 0.505,
+                "ruler_span_cm": 10.0,
+                "calibration_anchors": self._sit_and_reach_calibration_anchors(),
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("too close", response.json()["message"])
+        self.assertNotIn("data", response.json())
+
+    def test_sit_and_reach_video_endpoint_uses_calibration_without_ruler_video(self):
+        analysis = {
+            "detector": "test_pose_video",
+            "frame_count": len(self._sit_and_reach_observations()),
+            "duration_seconds": 1.1,
+            "observations": self._sit_and_reach_observations(),
+        }
+        with patch(
+            "app.routers.fitness.analyze_pose_video",
+            return_value=analysis,
+        ):
+            response = TestClient(app).post(
+                "/api/fitness-assessment/analyze-video/sit-and-reach",
+                files={"video": ("reach.mp4", b"video-bytes", "video/mp4")},
+                data={
+                    "ruler_zero_x": "0.50",
+                    "ruler_mark_x": "0.70",
+                    "ruler_span_cm": "10",
+                    "calibration_anchors": json.dumps(
+                        self._sit_and_reach_calibration_anchors()
+                    ),
+                    "mirror_x": "false",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["data"]
+        self.assertEqual(data["result_value"], 6.1)
+        self.assertEqual(data["frame_count"], len(analysis["observations"]))
+        self.assertEqual(data["detector"], "test_pose_video")
+        self.assertTrue(data["calibrated"])
+
+    def test_sit_and_reach_video_endpoint_accepts_profile_height_without_ruler(self):
+        observations = self._sit_and_reach_profile_observations()
+        analysis = {
+            "detector": "test_pose_video",
+            "frame_count": len(observations),
+            "duration_seconds": 1.1,
+            "observations": observations,
+        }
+        with patch(
+            "app.routers.fitness.analyze_pose_video",
+            return_value=analysis,
+        ):
+            response = TestClient(app).post(
+                "/api/fitness-assessment/analyze-video/sit-and-reach",
+                files={"video": ("reach.mp4", b"video-bytes", "video/mp4")},
+                data={"profile_height_cm": "165", "mirror_x": "false"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["data"]
+        self.assertEqual(data["result_value"], 20.0)
+        self.assertFalse(data["calibrated"])
+        self.assertEqual(data["measurement_confidence"], "low")
+        self.assertFalse(data["measurement_accuracy_validated"])
 
     def test_analysis_endpoint_calculates_measured_vertical_jump(self):
         response = analyze_assessment_session(

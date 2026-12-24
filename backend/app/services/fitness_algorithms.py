@@ -427,6 +427,579 @@ def calculate_sit_and_reach(
     }
 
 
+def analyze_sit_and_reach_sequence(
+    observations: list[dict[str, Any]],
+    ruler_zero_x: Optional[float] = None,
+    ruler_mark_x: Optional[float] = None,
+    ruler_span_cm: Optional[float] = None,
+    *,
+    calibration_anchors: Optional[dict[str, dict[str, float]]] = None,
+    mirror_x: bool = False,
+    profile_height_cm: Optional[float] = None,
+) -> dict[str, Any]:
+    """Scores a calibrated or profile-height-adjusted seated reach sequence."""
+    has_ruler_calibration = (
+        ruler_zero_x is not None
+        and ruler_mark_x is not None
+        and ruler_span_cm is not None
+        and calibration_anchors is not None
+    )
+    if not has_ruler_calibration:
+        if profile_height_cm is None:
+            raise ValueError(
+                "A valid ruler reference or saved profile height is required "
+                "to estimate reach in centimetres."
+            )
+        return _analyze_sit_and_reach_profile_world_sequence(
+            observations,
+            profile_height_cm=profile_height_cm,
+            mirror_x=mirror_x,
+        )
+
+    assert ruler_zero_x is not None
+    assert ruler_mark_x is not None
+    assert ruler_span_cm is not None
+    assert calibration_anchors is not None
+    calibration_span = abs(ruler_mark_x - ruler_zero_x)
+    if calibration_span < 0.015:
+        raise ValueError(
+            "The ruler calibration marks are too close in the camera view. "
+            "Tap two farther-apart markings and retry."
+        )
+    if not 0 < ruler_span_cm <= 100:
+        raise ValueError("Enter the physical distance between the ruler marks in cm.")
+    if len(observations) < 6:
+        raise ValueError(
+            "Record a complete seated reach: at least six clear pose frames are required."
+        )
+
+    direction = 1.0 if ruler_mark_x > ruler_zero_x else -1.0
+    scale_cm_per_x = ruler_span_cm / calibration_span
+    profile_parts = ("shoulder", "hip", "knee", "ankle", "foot_index")
+    calibrated_sides = [
+        side
+        for side in ("left", "right")
+        if all(
+            f"{side}_{part}" in calibration_anchors
+            and isinstance(calibration_anchors[f"{side}_{part}"], dict)
+            and "x" in calibration_anchors[f"{side}_{part}"]
+            and "y" in calibration_anchors[f"{side}_{part}"]
+            for part in ("ankle", "foot_index")
+        )
+    ]
+    if not calibrated_sides:
+        raise ValueError(
+            "Camera calibration landmarks are missing. Keep one ankle and toe "
+            "visible, calibrate the ruler again, and retry."
+        )
+    tracked_side = calibrated_sides[0]
+
+    def reliable_point(
+        landmarks: dict[str, dict[str, float]],
+        name: str,
+    ) -> tuple[float, float] | None:
+        landmark = landmarks.get(name)
+        if not isinstance(landmark, dict):
+            return None
+        try:
+            x = float(landmark["x"])
+            y = float(landmark["y"])
+            visibility = float(landmark.get("visibility", 0.0))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                "Pose landmarks could not be read. Reposition the camera and retry."
+            ) from exc
+        if visibility < 0.55 or not 0 <= x <= 1 or not 0 <= y <= 1:
+            return None
+        return (1.0 - x if mirror_x else x, y)
+
+    tracked: list[tuple[float, float, float]] = []
+    initial_camera_anchors: dict[str, tuple[float, float]] | None = None
+
+    for frame_index, observation in enumerate(observations):
+        landmarks = observation.get("landmarks", {})
+        points = {
+            part: reliable_point(landmarks, f"{tracked_side}_{part}")
+            for part in profile_parts
+        }
+        if any(point is None for point in points.values()):
+            raise ValueError(
+                "Keep one clear side profile visible from shoulder through hip, "
+                "knee, ankle, and toe throughout the reach."
+            )
+        profile = {part: point for part, point in points.items() if point is not None}
+        camera_anchor_names = (
+            f"{tracked_side}_ankle",
+            f"{tracked_side}_foot_index",
+        )
+        camera_anchors = {
+            camera_anchor_names[0]: profile["ankle"],
+            camera_anchor_names[1]: profile["foot_index"],
+        }
+        if initial_camera_anchors is None:
+            initial_camera_anchors = camera_anchors
+            for name in camera_anchor_names:
+                try:
+                    calibrated_x = float(calibration_anchors[name]["x"])
+                    calibrated_y = float(calibration_anchors[name]["y"])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        "Camera calibration landmarks are invalid. Recalibrate and retry."
+                    ) from exc
+                if mirror_x:
+                    calibrated_x = 1.0 - calibrated_x
+                if math.hypot(
+                    camera_anchors[name][0] - calibrated_x,
+                    camera_anchors[name][1] - calibrated_y,
+                ) > 0.06:
+                    raise ValueError(
+                        "The camera framing or seated position changed after calibration. "
+                        "Keep the phone fixed and calibrate the ruler again."
+                    )
+        elif any(
+            math.hypot(
+                camera_anchors[name][0] - initial_camera_anchors[name][0],
+                camera_anchors[name][1] - initial_camera_anchors[name][1],
+            )
+            > 0.06
+            for name in camera_anchor_names
+        ):
+            raise ValueError(
+                "The camera moved or your feet shifted during the reach. "
+                "Reposition and calibrate the ruler again."
+            )
+
+        for side in ("left", "right"):
+            hip = reliable_point(landmarks, f"{side}_hip")
+            knee = reliable_point(landmarks, f"{side}_knee")
+            ankle = reliable_point(landmarks, f"{side}_ankle")
+            if hip is None or knee is None or ankle is None:
+                continue
+            knee_angle = calculate_angle_2d(hip, knee, ankle)
+            if knee_angle < 160:
+                raise ValueError(
+                    "Keep both knees straight throughout the reach, then repeat."
+                )
+
+        shoulder_x, shoulder_y = profile["shoulder"]
+        hip_x, hip_y = profile["hip"]
+        if frame_index == 0:
+            if hip_y <= shoulder_y:
+                raise ValueError(
+                    "Sit upright on the floor with your legs extended before reaching."
+                )
+            trunk_angle = math.degrees(
+                math.atan2(abs(shoulder_x - hip_x), abs(hip_y - shoulder_y))
+            )
+            if trunk_angle > 45:
+                raise ValueError(
+                    "Start seated upright with your back straight before reaching."
+                )
+
+        wrists = [
+            point
+            for point in (
+                reliable_point(landmarks, "left_wrist"),
+                reliable_point(landmarks, "right_wrist"),
+            )
+            if point is not None
+        ]
+        if not wrists:
+            raise ValueError(
+                "Keep at least one wrist clearly visible in the side-view camera."
+            )
+        if len(wrists) == 2 and math.hypot(
+            wrists[0][0] - wrists[1][0],
+            wrists[0][1] - wrists[1][1],
+        ) > 0.04:
+            raise ValueError(
+                "Keep both hands together and visible while you reach."
+            )
+
+        toe_x = profile["foot_index"][0]
+        wrist_x = sum(wrist[0] for wrist in wrists) / len(wrists)
+        reach_cm = (wrist_x - toe_x) * direction * scale_cm_per_x
+        tracked.append(
+            (float(observation.get("timestamp_ms", 0)), reach_cm, wrist_x)
+        )
+
+    start_reach_cm = statistics.median(
+        frame[1] for frame in tracked[: max(3, len(tracked) // 5)]
+    )
+    peak_index = max(range(len(tracked)), key=lambda index: tracked[index][1])
+    peak_reach_cm = tracked[peak_index][1]
+    if peak_reach_cm - start_reach_cm < 2.0:
+        raise ValueError(
+            "A forward reaching movement was not detected. Reach forward slowly and retry."
+        )
+
+    held_frames = [
+        frame
+        for frame in tracked[peak_index:]
+        if peak_reach_cm - frame[1] <= 1.5
+    ]
+    hold_ms = (
+        held_frames[-1][0] - held_frames[0][0]
+        if len(held_frames) >= 2
+        else 0.0
+    )
+    if len(held_frames) < 3 or hold_ms < 250:
+        raise ValueError(
+            "Hold your maximum comfortable reach briefly before finishing the recording."
+        )
+
+    result_cm = round(peak_reach_cm, 1)
+    return {
+        "detected": True,
+        "assessment_status": "completed",
+        "reach_cm": result_cm,
+        "maximum_reach_cm": result_cm,
+        "starting_reach_cm": round(start_reach_cm, 1),
+        "hold_duration_ms": round(hold_ms, 1),
+        "tracked_frame_count": len(tracked),
+        "calibrated": True,
+        "measurement_confidence": "reference-calibrated",
+        "measurement_accuracy_validated": False,
+        "measurement_method": "mediapipe_wrist_proxy_and_ruler_scale",
+        "measurement_convention": (
+            "Wrist midpoint position projected along the ruler direction, "
+            "measured from the toe reference plane; positive values are beyond "
+            "the toes. BlazePose wrists are used as a hand proxy, not fingertips."
+        ),
+        "calibration": {
+            "ruler_span_cm": ruler_span_cm,
+            "ruler_span_normalized_x": round(calibration_span, 5),
+            "cm_per_normalized_x": round(scale_cm_per_x, 3),
+        },
+        "scale_estimation": {
+            "source": "known_length_ruler",
+            "confidence_note": (
+                "Reference-calibrated scale; measurement accuracy has not been "
+                "validated against physical reference distances."
+            ),
+        },
+        "unit": "cm",
+    }
+
+
+def _analyze_sit_and_reach_profile_world_sequence(
+    observations: list[dict[str, Any]],
+    *,
+    profile_height_cm: float,
+    mirror_x: bool,
+) -> dict[str, Any]:
+    if not math.isfinite(profile_height_cm) or not 100 <= profile_height_cm <= 230:
+        raise ValueError(
+            "A saved profile height between 100 and 230 cm is required for "
+            "the profile-based estimate."
+        )
+    if len(observations) < 6:
+        raise ValueError(
+            "Record a complete seated reach: at least six clear pose frames are required."
+        )
+
+    def image_point(
+        landmarks: dict[str, Any],
+        name: str,
+    ) -> tuple[float, float] | None:
+        point = landmarks.get(name)
+        if not isinstance(point, dict):
+            return None
+        try:
+            x = float(point["x"])
+            y = float(point["y"])
+            visibility = float(point.get("visibility", 0.0))
+        except (KeyError, TypeError, ValueError):
+            return None
+        if visibility < 0.55 or not 0 <= x <= 1 or not 0 <= y <= 1:
+            return None
+        return (1.0 - x if mirror_x else x, y)
+
+    def world_point(
+        landmarks: dict[str, Any],
+        name: str,
+    ) -> tuple[float, float, float] | None:
+        point = landmarks.get(name)
+        if not isinstance(point, dict):
+            return None
+        if image_point(landmarks, name) is None:
+            return None
+        try:
+            world = (
+                float(point["world_x"]),
+                float(point["world_y"]),
+                float(point["world_z"]),
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not all(math.isfinite(value) for value in world):
+            return None
+        return ((-world[0] if mirror_x else world[0]), world[1], world[2])
+
+    def midpoint(
+        landmarks: dict[str, Any],
+        left_name: str,
+        right_name: str,
+    ) -> tuple[float, float, float] | None:
+        left = world_point(landmarks, left_name)
+        right = world_point(landmarks, right_name)
+        if left is None:
+            return right
+        if right is None:
+            return left
+        return tuple((left[index] + right[index]) / 2 for index in range(3))
+
+    def distance(
+        first: tuple[float, float, float],
+        second: tuple[float, float, float],
+    ) -> float:
+        return math.sqrt(sum((a - b) ** 2 for a, b in zip(first, second)))
+
+    def profile_chain_meters(
+        landmarks: dict[str, Any],
+    ) -> float | None:
+        points = [
+            world_point(landmarks, "nose"),
+            midpoint(landmarks, "left_shoulder", "right_shoulder"),
+            midpoint(landmarks, "left_hip", "right_hip"),
+            midpoint(landmarks, "left_knee", "right_knee"),
+            midpoint(landmarks, "left_ankle", "right_ankle"),
+            midpoint(landmarks, "left_foot_index", "right_foot_index"),
+        ]
+        if any(point is None for point in points):
+            return None
+        length = sum(
+            distance(first, second)
+            for first, second in zip(points, points[1:])
+            if first is not None and second is not None
+        )
+        return length if math.isfinite(length) and length > 0 else None
+
+    tracked_side: str | None = None
+    tracked: list[tuple[float, float]] = []
+    initial_camera_anchors: dict[str, tuple[float, float]] | None = None
+    scale_factors: list[float] = []
+    for frame_index, observation in enumerate(observations):
+        landmarks = observation.get("landmarks", {})
+        if not isinstance(landmarks, dict):
+            raise ValueError("Pose observations are invalid. Record the test again.")
+        if tracked_side is None:
+            for candidate in ("left", "right"):
+                names = (
+                    "shoulder",
+                    "hip",
+                    "knee",
+                    "ankle",
+                    "foot_index",
+                )
+                if all(
+                    image_point(landmarks, f"{candidate}_{part}") is not None
+                    and world_point(landmarks, f"{candidate}_{part}") is not None
+                    for part in names
+                ):
+                    tracked_side = candidate
+                    break
+        if tracked_side is None:
+            raise ValueError(
+                "The 3D pose scale is unavailable. Keep one clear side profile "
+                "visible or use the optional ruler reference."
+            )
+
+        profile_parts = ("shoulder", "hip", "knee", "ankle", "foot_index")
+        image_profile = {
+            part: image_point(landmarks, f"{tracked_side}_{part}")
+            for part in profile_parts
+        }
+        world_profile = {
+            part: world_point(landmarks, f"{tracked_side}_{part}")
+            for part in profile_parts
+        }
+        if any(point is None for point in image_profile.values()):
+            raise ValueError(
+                "Keep one clear side profile visible from shoulder through hip, "
+                "knee, ankle, and toe throughout the reach."
+            )
+        if any(point is None for point in world_profile.values()):
+            raise ValueError(
+                "MediaPipe could not estimate the 3D body scale in every frame. "
+                "Reposition or use the optional ruler reference."
+            )
+
+        camera_anchor_names = (
+            f"{tracked_side}_ankle",
+            f"{tracked_side}_foot_index",
+        )
+        camera_anchors = {
+            name: image_point(landmarks, name) for name in camera_anchor_names
+        }
+        if any(point is None for point in camera_anchors.values()):
+            raise ValueError("Keep the toe and ankle visible throughout the reach.")
+        if initial_camera_anchors is None:
+            initial_camera_anchors = {
+                name: point
+                for name, point in camera_anchors.items()
+                if point is not None
+            }
+        elif any(
+            math.hypot(
+                camera_anchors[name][0] - initial_camera_anchors[name][0],
+                camera_anchors[name][1] - initial_camera_anchors[name][1],
+            )
+            > 0.06
+            for name in camera_anchor_names
+            if camera_anchors[name] is not None
+        ):
+            raise ValueError(
+                "The camera moved or your feet shifted during the reach. "
+                "Reposition and repeat the assessment."
+            )
+
+        for side in ("left", "right"):
+            hip = image_point(landmarks, f"{side}_hip")
+            knee = image_point(landmarks, f"{side}_knee")
+            ankle = image_point(landmarks, f"{side}_ankle")
+            if hip is not None and knee is not None and ankle is not None:
+                if calculate_angle_2d(hip, knee, ankle) < 160:
+                    raise ValueError(
+                        "Keep both knees straight throughout the reach, then repeat."
+                    )
+
+        shoulder = image_profile["shoulder"]
+        hip_image = image_profile["hip"]
+        if frame_index == 0 and shoulder is not None and hip_image is not None:
+            if hip_image[1] <= shoulder[1]:
+                raise ValueError(
+                    "Sit upright on the floor with your legs extended before reaching."
+                )
+
+        wrists = [
+            point
+            for point in (
+                image_point(landmarks, "left_wrist"),
+                image_point(landmarks, "right_wrist"),
+            )
+            if point is not None
+        ]
+        world_wrists = [
+            point
+            for point in (
+                world_point(landmarks, "left_wrist"),
+                world_point(landmarks, "right_wrist"),
+            )
+            if point is not None
+        ]
+        if not wrists or not world_wrists:
+            raise ValueError(
+                "Keep at least one wrist visible so the AI can track your reach."
+            )
+        if len(wrists) == 2 and math.hypot(
+            wrists[0][0] - wrists[1][0],
+            wrists[0][1] - wrists[1][1],
+        ) > 0.04:
+            raise ValueError("Keep both hands together while you reach.")
+
+        chain_length_m = profile_chain_meters(landmarks)
+        if chain_length_m is None:
+            raise ValueError(
+                "The profile-based 3D scale could not be estimated. "
+                "Use the optional ruler reference."
+            )
+        model_chain_length_cm = chain_length_m * 100
+        correction_factor = profile_height_cm / model_chain_length_cm
+        if not 0.75 <= correction_factor <= 1.25:
+            raise ValueError(
+                "Profile height and MediaPipe 3D scale disagree too much for a "
+                "centimetre estimate. Recheck profile height or use the optional ruler."
+            )
+        scale_factors.append(correction_factor)
+
+        hip_world = world_point(landmarks, f"{tracked_side}_hip")
+        toe_world = world_point(landmarks, f"{tracked_side}_foot_index")
+        if hip_world is None or toe_world is None:
+            raise ValueError("The 3D toe reference plane is not visible.")
+        axis_x = toe_world[0] - hip_world[0]
+        axis_z = toe_world[2] - hip_world[2]
+        axis_length = math.hypot(axis_x, axis_z)
+        if not math.isfinite(axis_length) or axis_length < 0.05:
+            raise ValueError(
+                "The camera cannot resolve the floor direction. Set it side-on "
+                "at floor height and retry."
+            )
+        wrist_world = tuple(
+            sum(point[index] for point in world_wrists) / len(world_wrists)
+            for index in range(3)
+        )
+        reach_meters = (
+            (wrist_world[0] - toe_world[0]) * axis_x
+            + (wrist_world[2] - toe_world[2]) * axis_z
+        ) / axis_length
+        reach_cm = reach_meters * correction_factor * 100
+        if not math.isfinite(reach_cm):
+            raise ValueError("The 3D reach estimate is invalid. Reposition and retry.")
+        tracked.append((float(observation.get("timestamp_ms", 0)), reach_cm))
+
+    start_reach_cm = statistics.median(
+        frame[1] for frame in tracked[: max(3, len(tracked) // 5)]
+    )
+    peak_index = max(range(len(tracked)), key=lambda index: tracked[index][1])
+    peak_reach_cm = tracked[peak_index][1]
+    if peak_reach_cm - start_reach_cm < 2.0:
+        raise ValueError(
+            "A forward reaching movement was not detected. Reach forward slowly and retry."
+        )
+
+    held_frames = [
+        frame
+        for frame in tracked[peak_index:]
+        if peak_reach_cm - frame[1] <= 1.5
+    ]
+    hold_ms = (
+        held_frames[-1][0] - held_frames[0][0]
+        if len(held_frames) >= 2
+        else 0.0
+    )
+    if len(held_frames) < 3 or hold_ms < 250:
+        raise ValueError(
+            "Hold your maximum comfortable reach briefly before finishing the recording."
+        )
+
+    median_correction = statistics.median(scale_factors)
+    return {
+        "detected": True,
+        "assessment_status": "completed",
+        "reach_cm": round(peak_reach_cm, 1),
+        "maximum_reach_cm": round(peak_reach_cm, 1),
+        "starting_reach_cm": round(start_reach_cm, 1),
+        "hold_duration_ms": round(hold_ms, 1),
+        "tracked_frame_count": len(tracked),
+        "calibrated": False,
+        "measurement_confidence": "low",
+        "measurement_accuracy_validated": False,
+        "measurement_method": "mediapipe_world_landmarks_profile_height_adjusted",
+        "measurement_convention": (
+            "Three-dimensional wrist midpoint projected onto the horizontal "
+            "hip-to-toe axis, measured from the toe reference plane. MediaPipe "
+            "world coordinates are profile-height adjusted; wrists proxy the hands."
+        ),
+        "scale_estimation": {
+            "source": "saved_profile_height_cm",
+            "profile_height_cm": round(profile_height_cm, 1),
+            "model_chain_length_cm": round(
+                statistics.median(
+                    profile_height_cm / factor for factor in scale_factors
+                ),
+                1,
+            ),
+            "correction_factor": round(median_correction, 3),
+            "confidence_note": (
+                "Low-confidence estimate; not physically validated against a "
+                "known reference. Use optional ruler calibration for a stronger scale."
+            ),
+        },
+        "unit": "cm",
+    }
+
+
 def calculate_ruler_drop_reaction_time(
     *,
     drop_distance_cm: Optional[float] = None,
@@ -763,6 +1336,9 @@ def evaluate_posture_for_test(
     guidance: list[str] = []
     corrections: list[dict[str, str]] = []
     passed = True
+    sit_profile_visible = False
+    sit_profile_side: Optional[str] = None
+    sit_unreliable_landmarks: list[str] = []
 
     def add_correction(part: str, severity: str, message: str) -> None:
         corrections.append({"part": part, "severity": severity, "message": message})
@@ -868,17 +1444,77 @@ def evaluate_posture_for_test(
                     )
 
     elif test_id == "sit_and_reach":
-        for part in ("shoulder", "hip", "knee", "ankle", "wrist"):
-            if not visibility[part]:
-                passed = False
-                guidance.append(f"Keep your {part} visible in side view.")
-        if passed and "knee_deg" in angles and angles["knee_deg"] < 160:
+        profile_parts = ("shoulder", "hip", "knee", "ankle", "foot_index")
+        for candidate_side in ("left", "right"):
+            if all(
+                _pt(landmarks, f"{candidate_side}_{part}", 0.55) is not None
+                for part in profile_parts
+            ):
+                sit_profile_side = candidate_side
+                break
+        wrist_visible = any(
+            _pt(landmarks, f"{candidate_side}_wrist", 0.55) is not None
+            for candidate_side in ("left", "right")
+        )
+        sit_profile_visible = sit_profile_side is not None and wrist_visible
+        if sit_profile_side is None:
+            sit_unreliable_landmarks = [
+                f"{candidate_side}_{part}"
+                for candidate_side in ("left", "right")
+                for part in profile_parts
+                if _pt(landmarks, f"{candidate_side}_{part}", 0.55) is None
+            ]
+        else:
+            sit_unreliable_landmarks = [
+                f"{sit_profile_side}_{part}"
+                for part in profile_parts
+                if _pt(landmarks, f"{sit_profile_side}_{part}", 0.55) is None
+            ]
+        if not wrist_visible:
+            sit_unreliable_landmarks.extend(("left_wrist", "right_wrist"))
+
+        visibility = {
+            f"{sit_profile_side}_{part}": True
+            for part in profile_parts
+        } if sit_profile_side is not None else {
+            f"{candidate_side}_{part}": _pt(
+                landmarks, f"{candidate_side}_{part}", 0.55
+            ) is not None
+            for candidate_side in ("left", "right")
+            for part in profile_parts
+        }
+        visibility["wrist"] = wrist_visible
+        if not sit_profile_visible:
             passed = False
-            add_correction(
-                "knee",
-                "error",
-                f"Keep your knees fully extended (current knee angle: {angles['knee_deg']}°).",
+            guidance.append(
+                "Use a floor-height side view with one clear shoulder-to-toe "
+                "profile and at least one visible wrist."
             )
+        for candidate_side in ("left", "right"):
+            hip = _pt(landmarks, f"{candidate_side}_hip", 0.55)
+            knee = _pt(landmarks, f"{candidate_side}_knee", 0.55)
+            ankle = _pt(landmarks, f"{candidate_side}_ankle", 0.55)
+            if hip is None or knee is None or ankle is None:
+                continue
+            knee_angle = calculate_angle_2d(hip, knee, ankle)
+            if knee_angle < 160:
+                passed = False
+                add_correction(
+                    "knee",
+                    "error",
+                    "Keep both knees fully extended.",
+                )
+                break
+        if passed and sit_profile_side is not None:
+            shoulder = _pt(
+                landmarks, f"{sit_profile_side}_shoulder", 0.55
+            )
+            hip = _pt(landmarks, f"{sit_profile_side}_hip", 0.55)
+            if shoulder is not None and hip is not None and hip[1] <= shoulder[1]:
+                passed = False
+                guidance.append(
+                    "Sit upright on the floor before starting the reach."
+                )
 
     elif test_id == "y_balance":
         for part in ("hip", "knee", "ankle"):
@@ -942,6 +1578,14 @@ def evaluate_posture_for_test(
         "athlete_detected": True,
         "positioning_passed": passed,
         "visibility_checks": visibility,
+        **(
+            {
+                "required_landmarks_visible": sit_profile_visible,
+                "unreliable_landmarks": sit_unreliable_landmarks,
+            }
+            if test_id == "sit_and_reach"
+            else {}
+        ),
         "angles": angles,
         "joint_positions": joint_positions,
         "posture_corrections": corrections,

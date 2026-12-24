@@ -90,6 +90,17 @@ class AnalyzePoseSequenceRequest(BaseModel):
     observations: list[PoseObservation] = Field(..., min_length=1, max_length=1800)
 
 
+class AnalyzeSitAndReachRequest(BaseModel):
+    detector: str = Field(default="mediapipe_android_blazepose", max_length=60)
+    observations: list[PoseObservation] = Field(..., min_length=1, max_length=1800)
+    ruler_zero_x: Optional[float] = Field(default=None, ge=0, le=1)
+    ruler_mark_x: Optional[float] = Field(default=None, ge=0, le=1)
+    ruler_span_cm: Optional[float] = Field(default=None, gt=0, le=100)
+    calibration_anchors: Optional[dict[str, dict[str, float]]] = None
+    profile_height_cm: Optional[float] = Field(default=None, gt=0, le=300)
+    mirror_x: bool = False
+
+
 class AnalyzeSessionRequest(BaseModel):
     test_id: AssessmentTestId
     exercise_id: Optional[str] = Field(default=None, max_length=60)

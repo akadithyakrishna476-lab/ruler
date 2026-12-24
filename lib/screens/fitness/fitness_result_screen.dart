@@ -20,6 +20,7 @@ class FitnessResultScreen extends StatefulWidget {
     required this.assessmentSource,
     required this.feedback,
     this.secondaryMetrics,
+    this.onRetry,
   });
 
   final String uid;
@@ -31,6 +32,7 @@ class FitnessResultScreen extends StatefulWidget {
   final String assessmentSource;
   final List<String> feedback;
   final Map<String, dynamic>? secondaryMetrics;
+  final VoidCallback? onRetry;
 
   @override
   State<FitnessResultScreen> createState() => _FitnessResultScreenState();
@@ -106,6 +108,12 @@ class _FitnessResultScreenState extends State<FitnessResultScreen> {
     }
   }
 
+  void _retryAssessment() {
+    if (_isSaving || widget.onRetry == null) return;
+    Navigator.of(context).pop();
+    widget.onRetry!();
+  }
+
   String _simpleMeaning() {
     if (widget.spec.resultExplanation.isNotEmpty) {
       return widget.spec.resultExplanation;
@@ -115,6 +123,10 @@ class _FitnessResultScreenState extends State<FitnessResultScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sitReachConfidence =
+        widget.secondaryMetrics?['measurement_confidence'] as String?;
+    final sitReachAccuracyValidated =
+        widget.secondaryMetrics?['measurement_accuracy_validated'] == true;
     final formattedValue = widget.unit == 'catches'
         ? widget.resultValue.round().toString()
         : widget.resultValue.toStringAsFixed(1);
@@ -149,7 +161,11 @@ class _FitnessResultScreenState extends State<FitnessResultScreen> {
                         color: AppColors.cardNavy,
                         borderRadius: BorderRadius.circular(24),
                         border: Border.all(
-                          color: Colors.greenAccent.withValues(alpha: 0.65),
+                          color:
+                              widget.spec.id == 'sit_and_reach' &&
+                                  !widget.calibrated
+                              ? Colors.amberAccent.withValues(alpha: 0.65)
+                              : Colors.greenAccent.withValues(alpha: 0.65),
                           width: 1.4,
                         ),
                       ),
@@ -161,22 +177,40 @@ class _FitnessResultScreenState extends State<FitnessResultScreen> {
                               vertical: 4,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.greenAccent.withValues(alpha: 0.16),
+                              color:
+                                  widget.spec.id == 'sit_and_reach' &&
+                                      !widget.calibrated
+                                  ? Colors.amberAccent.withValues(alpha: 0.16)
+                                  : Colors.greenAccent.withValues(alpha: 0.16),
                               borderRadius: BorderRadius.circular(20),
                             ),
-                            child: const Row(
+                            child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Icon(
-                                  Icons.check_circle_rounded,
-                                  color: Colors.greenAccent,
+                                  widget.spec.id == 'sit_and_reach' &&
+                                          !widget.calibrated
+                                      ? Icons.info_outline_rounded
+                                      : Icons.check_circle_rounded,
+                                  color:
+                                      widget.spec.id == 'sit_and_reach' &&
+                                          !widget.calibrated
+                                      ? Colors.amberAccent
+                                      : Colors.greenAccent,
                                   size: 16,
                                 ),
                                 SizedBox(width: 5),
                                 Text(
-                                  'Assessment Complete',
+                                  widget.spec.id == 'sit_and_reach' &&
+                                          !widget.calibrated
+                                      ? 'Estimate Generated'
+                                      : 'Assessment Complete',
                                   style: TextStyle(
-                                    color: Colors.greenAccent,
+                                    color:
+                                        widget.spec.id == 'sit_and_reach' &&
+                                            !widget.calibrated
+                                        ? Colors.amberAccent
+                                        : Colors.greenAccent,
                                     fontSize: 12,
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -224,6 +258,62 @@ class _FitnessResultScreenState extends State<FitnessResultScreen> {
                         ],
                       ),
                     ),
+                    if (widget.spec.id == 'sit_and_reach') ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: AppColors.cardNavy,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: AppColors.inputBorder),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Assessment Status',
+                              style: TextStyle(
+                                color: AppColors.mutedWhite,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              widget.calibrated
+                                  ? 'Completed · reference calibrated'
+                                  : 'Estimated · ${sitReachConfidence ?? 'low'} confidence',
+                              style: TextStyle(
+                                color: widget.calibrated
+                                    ? Colors.greenAccent
+                                    : Colors.amberAccent,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              '${widget.calibrated ? 'Maximum detected reach' : 'Estimated maximum reach'}: ${widget.resultValue.toStringAsFixed(1)} cm',
+                              style: const TextStyle(
+                                color: AppColors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (!widget.calibrated ||
+                                !sitReachAccuracyValidated) ...[
+                              const SizedBox(height: 8),
+                              const Text(
+                                'Centimetre accuracy has not been validated against a physical reference. Treat this as an estimate; use a known-length reference for better scaling.',
+                                style: TextStyle(
+                                  color: AppColors.mutedWhite,
+                                  fontSize: 12,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     // Plain-language explanation card
                     Container(
@@ -436,37 +526,50 @@ class _FitnessResultScreenState extends State<FitnessResultScreen> {
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-                child: SizedBox(
-                  width: double.infinity,
-                  height: 54,
-                  child: ElevatedButton.icon(
-                    onPressed: _isSaving ? null : _save,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF16A34A),
-                      foregroundColor: AppColors.white,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
+                child: Row(
+                  children: [
+                    if (widget.onRetry != null) ...[
+                      OutlinedButton.icon(
+                        onPressed: _isSaving ? null : _retryAssessment,
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('Retry'),
                       ),
-                    ),
-                    icon: _isSaving
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: AppColors.white,
+                      const SizedBox(width: 10),
+                    ],
+                    Expanded(
+                      child: SizedBox(
+                        height: 54,
+                        child: ElevatedButton.icon(
+                          onPressed: _isSaving ? null : _save,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF16A34A),
+                            foregroundColor: AppColors.white,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
                             ),
-                          )
-                        : const Icon(Icons.save_rounded),
-                    label: Text(
-                      _isSaving ? 'Saving...' : 'Save Result',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
+                          ),
+                          icon: _isSaving
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppColors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.save_rounded),
+                          label: Text(
+                            _isSaving ? 'Saving...' : 'Save Result',
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ],

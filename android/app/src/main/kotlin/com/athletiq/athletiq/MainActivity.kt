@@ -339,17 +339,24 @@ class MainActivity : FlutterActivity() {
         }
 
         val firstPose = poses[0]
+        val firstWorldPose = detection.worldLandmarks().firstOrNull()
         val landmarksMap = LinkedHashMap<String, Map<String, Double>>(BLAZEPOSE_LANDMARK_NAMES.size)
         val count = minOf(firstPose.size, BLAZEPOSE_LANDMARK_NAMES.size)
         for (idx in 0 until count) {
             val lm = firstPose[idx]
             val vis = if (lm.visibility().isPresent) lm.visibility().get().toDouble() else 1.0
-            landmarksMap[BLAZEPOSE_LANDMARK_NAMES[idx]] = mapOf(
+            val landmark = mutableMapOf(
                 "x" to round4(lm.x().toDouble()),
                 "y" to round4(lm.y().toDouble()),
                 "z" to round4(lm.z().toDouble()),
                 "visibility" to round4(vis),
             )
+            firstWorldPose?.getOrNull(idx)?.let { world ->
+                landmark["world_x"] = round4(world.x().toDouble())
+                landmark["world_y"] = round4(world.y().toDouble())
+                landmark["world_z"] = round4(world.z().toDouble())
+            }
+            landmarksMap[BLAZEPOSE_LANDMARK_NAMES[idx]] = landmark
         }
 
         return mapOf(

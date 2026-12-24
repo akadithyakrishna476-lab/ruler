@@ -185,6 +185,20 @@ def _create_tasks_pose_landmarker(model_path: str, running_mode):
     )
 
 
+def _world_landmark_fields(
+    world_landmarks: Any,
+    landmark_index: int,
+) -> dict[str, float]:
+    if world_landmarks is None or landmark_index >= len(world_landmarks):
+        return {}
+    landmark = world_landmarks[landmark_index]
+    return {
+        "world_x": round(float(landmark.x), 5),
+        "world_y": round(float(landmark.y), 5),
+        "world_z": round(float(landmark.z), 5),
+    }
+
+
 def close_pose_landmarker() -> None:
     """Releases the process-wide IMAGE-mode detector during application shutdown."""
     global _IMAGE_LANDMARKER, _IMAGE_LANDMARKER_PATH
@@ -425,6 +439,11 @@ def detect_blazepose_landmarks(frame: np.ndarray) -> dict[str, Any]:
         if not result.pose_landmarks:
             return {"detector": "mediapipe_blazepose", "landmarks": {}, "message": "No athlete detected."}
         landmarks: dict[str, dict[str, float]] = {}
+        world_landmarks = (
+            result.pose_world_landmarks.landmark
+            if result.pose_world_landmarks
+            else None
+        )
         for idx, name in _BLAZEPOSE_INDEX_TO_NAME.items():
             lm = result.pose_landmarks.landmark[idx]
             landmarks[name] = {
@@ -432,6 +451,7 @@ def detect_blazepose_landmarks(frame: np.ndarray) -> dict[str, Any]:
                 "y": round(float(lm.y), 4),
                 "z": round(float(lm.z), 4),
                 "visibility": round(float(lm.visibility), 4),
+                **_world_landmark_fields(world_landmarks, idx),
             }
         return {"detector": "mediapipe_blazepose", "landmarks": landmarks, "message": "ok"}
 
@@ -501,6 +521,11 @@ def detect_blazepose_landmarks(frame: np.ndarray) -> dict[str, Any]:
         if not detection.pose_landmarks:
             return {"detector": "mediapipe_tasks_blazepose", "landmarks": {}, "message": "No athlete detected."}
         first = detection.pose_landmarks[0]
+        world_landmarks = (
+            detection.pose_world_landmarks[0]
+            if detection.pose_world_landmarks
+            else None
+        )
         landmarks = {}
         for idx, name in _BLAZEPOSE_INDEX_TO_NAME.items():
             lm = first[idx]
@@ -509,6 +534,7 @@ def detect_blazepose_landmarks(frame: np.ndarray) -> dict[str, Any]:
                 "y": round(float(lm.y), 4),
                 "z": round(float(lm.z), 4),
                 "visibility": round(float(getattr(lm, "visibility", 1.0)), 4),
+                **_world_landmark_fields(world_landmarks, idx),
             }
         return {"detector": "mediapipe_tasks_blazepose", "landmarks": landmarks, "message": "ok"}
 
@@ -595,6 +621,11 @@ def analyze_pose_video(video_bytes: bytes) -> dict[str, Any]:
                     if result.pose_landmarks
                     else None
                 )
+                world_pose_landmarks = (
+                    result.pose_world_landmarks.landmark
+                    if result.pose_world_landmarks
+                    else None
+                )
                 detector_name = "mediapipe_pose_legacy_video"
             else:
                 from mediapipe.tasks.python import vision  # type: ignore
@@ -622,6 +653,11 @@ def analyze_pose_video(video_bytes: bytes) -> dict[str, Any]:
                 pose_landmarks = (
                     result.pose_landmarks[0] if result.pose_landmarks else None
                 )
+                world_pose_landmarks = (
+                    result.pose_world_landmarks[0]
+                    if result.pose_world_landmarks
+                    else None
+                )
                 detector_name = "mediapipe_pose_tasks_video"
 
             landmarks: dict[str, dict[str, float]] = {}
@@ -634,6 +670,10 @@ def analyze_pose_video(video_bytes: bytes) -> dict[str, Any]:
                         "z": round(float(landmark.z), 5),
                         "visibility": round(
                             float(getattr(landmark, "visibility", 1.0)), 4
+                        ),
+                        **_world_landmark_fields(
+                            world_pose_landmarks,
+                            landmark_index,
                         ),
                     }
 

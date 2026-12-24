@@ -1,12 +1,15 @@
+import json
 import logging
 import re
 import time
+from typing import Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from starlette.concurrency import run_in_threadpool
 
 from app.routers.auth import get_db
 from app.schemas.fitness import (
+    AnalyzeSitAndReachRequest,
     AnalyzePoseSequenceRequest,
     AnalyzeSessionRequest,
     Calculate1RMRequest,
@@ -17,6 +20,7 @@ from app.schemas.fitness import (
 from app.services.auth_service import AuthenticatedUser, get_current_firebase_user
 from app.services.firebase_service import get_server_timestamp as _server_timestamp
 from app.services.fitness_algorithms import (
+    analyze_sit_and_reach_sequence,
     analyze_vertical_jump_sequence,
     analyze_y_balance_sequence,
     build_feedback,
@@ -46,6 +50,35 @@ logger = logging.getLogger(__name__)
 COLLECTION = "fitness_assessments"
 HISTORY_SUBCOLLECTION = "history"
 MAX_ASSESSMENT_VIDEO_BYTES = 50 * 1024 * 1024
+
+
+def _sit_and_reach_response(result: dict, detector: str) -> dict:
+    return {
+        "success": True,
+        "data": {
+            "test_id": "sit_and_reach",
+            "result_value": result["reach_cm"],
+            "reach_cm": result["reach_cm"],
+            "maximum_reach_cm": result["maximum_reach_cm"],
+            "assessment_status": result["assessment_status"],
+            "unit": "cm",
+            "calibrated": result["calibrated"],
+            "measurement_confidence": result["measurement_confidence"],
+            "measurement_accuracy_validated": result[
+                "measurement_accuracy_validated"
+            ],
+            "measurement_confidence_note": result.get(
+                "scale_estimation", {}
+            ).get("confidence_note"),
+            "ai_assessment": True,
+            "detector": detector,
+            "details": result,
+            "feedback": [
+                "Reach is measured from the toe reference plane using visible wrist landmarks as a hand proxy.",
+                "BlazePose does not track fingertips; this result is not fingertip-level.",
+            ],
+        },
+    }
 
 
 def _fitness_collection(db, uid: str):
@@ -202,11 +235,18 @@ def verify_assessment_frame(payload: VerifyFrameRequest):
         "frame_quality": quality,
         "athlete_detected": posture["athlete_detected"],
         "positioning_passed": passed,
+        "required_landmarks_visible": posture.get(
+            "required_landmarks_visible",
+            posture["positioning_passed"],
+        ),
         "visibility_checks": posture["visibility_checks"],
         "full_body_visible": full_body["visible"],
         "full_body_checks": full_body["visibility_checks"],
         "missing_landmarks": full_body.get("missing_landmarks", []),
-        "unreliable_landmarks": full_body.get("unreliable_landmarks", []),
+        "unreliable_landmarks": posture.get(
+            "unreliable_landmarks",
+            full_body.get("unreliable_landmarks", []),
+        ),
         "body_height_fraction": full_body["body_height_fraction"],
         "bounding_box": full_body.get("bounding_box"),
         "landmark_count": len(landmarks),
@@ -254,6 +294,28 @@ async def _read_validated_video_bytes(video: UploadFile) -> bytes:
             detail="Assessment video must be 50 MB or smaller.",
         )
     return video_bytes
+
+
+@router.post("/analyze-sit-and-reach")
+def analyze_sit_and_reach_pose_sequence(payload: AnalyzeSitAndReachRequest):
+    """Calculates reference-calibrated or profile-height-adjusted seated reach."""
+    try:
+        result = analyze_sit_and_reach_sequence(
+            [observation.model_dump() for observation in payload.observations],
+            payload.ruler_zero_x,
+            payload.ruler_mark_x,
+            payload.ruler_span_cm,
+            calibration_anchors=payload.calibration_anchors,
+            mirror_x=payload.mirror_x,
+            profile_height_cm=payload.profile_height_cm,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    return _sit_and_reach_response(result, payload.detector)
 
 
 @router.post("/analyze-pose-sequence")
@@ -369,6 +431,48 @@ async def analyze_vertical_jump_video(
             ],
         },
     }
+
+
+@router.post("/analyze-video/sit-and-reach")
+async def analyze_sit_and_reach_video(
+    video: UploadFile = File(...),
+    ruler_zero_x: Optional[float] = Form(None, ge=0, le=1),
+    ruler_mark_x: Optional[float] = Form(None, ge=0, le=1),
+    ruler_span_cm: Optional[float] = Form(None, gt=0, le=100),
+    calibration_anchors: Optional[str] = Form(None),
+    profile_height_cm: Optional[float] = Form(None, gt=0, le=300),
+    mirror_x: bool = Form(False),
+):
+    """Runs BlazePose and scores a calibrated or profile-height-adjusted reach."""
+    video_bytes = await _read_validated_video_bytes(video)
+    try:
+        anchors = json.loads(calibration_anchors) if calibration_anchors else None
+        if anchors is not None and not isinstance(anchors, dict):
+            raise ValueError("Camera calibration landmarks are invalid.")
+        analysis = await run_in_threadpool(analyze_pose_video, video_bytes)
+        result = analyze_sit_and_reach_sequence(
+            analysis["observations"],
+            ruler_zero_x,
+            ruler_mark_x,
+            ruler_span_cm,
+            calibration_anchors=anchors,
+            mirror_x=mirror_x,
+            profile_height_cm=profile_height_cm,
+        )
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    response = _sit_and_reach_response(result, analysis["detector"])
+    response["data"].update(
+        {
+            "frame_count": analysis["frame_count"],
+            "duration_seconds": analysis["duration_seconds"],
+        }
+    )
+    return response
 
 
 @router.post("/analyze-video/ruler-drop")

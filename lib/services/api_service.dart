@@ -305,6 +305,17 @@ class ApiService {
       return decoded;
     }
 
+    if (kDebugMode &&
+        response.statusCode == 422 &&
+        normalizedPath == '/api/fitness-assessment/analyze-pose-sequence') {
+      final observations = body?['observations'];
+      final observationCount = observations is List ? observations.length : 0;
+      debugPrint(
+        'Pose sequence analysis failed: HTTP ${response.statusCode}, '
+        'observations=$observationCount, response=${response.body}',
+      );
+    }
+
     final serverMessage =
         (decoded['message'] as String?)?.trim() ??
         (decoded['detail'] is String

@@ -9,12 +9,15 @@ import 'package:flutter/foundation.dart'
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../../services/anthropometric_service.dart';
 import '../../services/api_service.dart';
 import '../../services/fitness_service.dart';
 import '../../theme/app_colors.dart';
 import 'fitness_knowledge_data.dart';
 import 'fitness_result_screen.dart';
+import 'hands_free_auto_start.dart';
 import 'positioning_countdown_overlay.dart';
+import 'sit_reach_auto_completion.dart';
 import 'vertical_jump_landing_detector.dart';
 
 enum _DetectionPhase { searching, positioning, stabilizing, verified }
@@ -40,6 +43,7 @@ class FitnessCameraScreen extends StatefulWidget {
 class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     with WidgetsBindingObserver {
   final FitnessService _service = FitnessService();
+  final AnthropometricService _anthropometricService = AnthropometricService();
   final _formKey = GlobalKey<FormState>();
 
   CameraController? _cameraController;
@@ -96,9 +100,9 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
   bool _autoStartEnabled = true;
   bool _autoStartPausedByUser = false;
   bool _voiceGuidanceEnabled = true;
-  bool _autoStartRunning = false;
-  int _countdownRunId = 0;
+  final HandsFreeAutoStart _handsFreeAutoStart = HandsFreeAutoStart();
   int? _autoStartCountdownSeconds;
+  bool _autoStartPositionValid = false;
   String _lastSpokenText = '';
   DateTime _lastSpokenAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _spokenIntro = false;
@@ -117,6 +121,15 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
   bool _isRecordingPoseSequence = false;
   final Stopwatch _poseSequenceClock = Stopwatch();
   final List<Map<String, dynamic>> _recordedObservations = [];
+  double? _sitReachRulerZeroX;
+  double? _sitReachRulerMarkX;
+  Map<String, Map<String, double>> _sitReachCalibrationAnchors = {};
+  double? _sitReachProfileHeightCm;
+  bool _showSitReachRulerCalibration = false;
+  SitReachAutoCompletionDetector? _sitReachAutoCompletionDetector;
+  bool _sitReachAutoCompletionTriggered = false;
+  String _sitReachWorkflowStatus =
+      'Waiting for verified positioning and automatic scale estimation.';
   VerticalJumpLandingDetector _verticalJumpLandingDetector =
       VerticalJumpLandingDetector();
   bool _autoCompletionTriggered = false;
@@ -124,6 +137,7 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
 
   // Active assessment state
   bool _assessmentStarted = false;
+  bool _assessmentStartInProgress = false;
   bool _isAnalyzing = false;
   bool _captureInterrupted = false;
   Timer? _countdownTimer;
@@ -140,7 +154,141 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.spec.id == 'sit_and_reach') {
+      unawaited(_loadSitReachProfileHeight());
+    }
     unawaited(_bootstrapBackendAndCamera());
+  }
+
+  Future<void> _loadSitReachProfileHeight() async {
+    try {
+      final profile = await _anthropometricService.getLatestProfile(widget.uid);
+      if (!mounted) return;
+      final heightCm = profile?.heightCm;
+      setState(() {
+        _sitReachProfileHeightCm =
+            profile != null &&
+                !profile.isDraft &&
+                heightCm != null &&
+                heightCm >= SitReachProfileScaleEstimator.minProfileHeightCm &&
+                heightCm <= SitReachProfileScaleEstimator.maxProfileHeightCm
+            ? heightCm
+            : null;
+      });
+      _setSitReachWorkflowStatus(
+        _sitReachProfileHeightCm == null
+            ? 'Profile height unavailable. An optional ruler reference is needed for centimetres.'
+            : 'Profile height loaded. Using low-confidence 3D scale estimation until a reference is provided.',
+      );
+    } catch (error) {
+      debugPrint('Sit and Reach profile height load failed: $error');
+      _setSitReachWorkflowStatus(
+        'Could not load profile height. An optional ruler reference is available.',
+      );
+    }
+  }
+
+  double? get _sitReachRulerSpanCm {
+    final span = double.tryParse(_inputA.text.trim());
+    if (span == null || !span.isFinite || span <= 0 || span > 100) {
+      return null;
+    }
+    return span;
+  }
+
+  bool get _sitReachRulerCalibrationIsReady =>
+      _sitReachRulerSpanCm != null &&
+      _sitReachRulerZeroX != null &&
+      _sitReachRulerMarkX != null &&
+      _sitReachCalibrationAnchors.length == 2 &&
+      (_sitReachRulerMarkX! - _sitReachRulerZeroX!).abs() >= 0.015;
+
+  bool get _sitReachCalibrationIsReady =>
+      _sitReachRulerCalibrationIsReady ||
+      (_sitReachProfileHeightCm != null &&
+          _sitReachProfileHeightCm! >=
+              SitReachProfileScaleEstimator.minProfileHeightCm &&
+          _sitReachProfileHeightCm! <=
+              SitReachProfileScaleEstimator.maxProfileHeightCm);
+
+  String? _visibleSitReachSide() {
+    const parts = ['shoulder', 'hip', 'knee', 'ankle', 'foot_index'];
+    for (final side in const ['left', 'right']) {
+      if (parts.every((part) {
+        final landmark = _landmarks['${side}_$part'];
+        return landmark != null && (landmark['visibility'] ?? 0) >= 0.55;
+      })) {
+        return side;
+      }
+    }
+    return null;
+  }
+
+  bool get _sitReachWristVisible => ['left_wrist', 'right_wrist'].any((name) {
+    final landmark = _landmarks[name];
+    return landmark != null && (landmark['visibility'] ?? 0) >= 0.55;
+  });
+
+  Map<String, Map<String, double>> _sitReachPoseAnchors() {
+    final side = _visibleSitReachSide();
+    if (side == null || !_sitReachWristVisible) return {};
+    final anchors = <String, Map<String, double>>{};
+    for (final name in ['${side}_ankle', '${side}_foot_index']) {
+      final landmark = _landmarks[name];
+      if (landmark == null) continue;
+      anchors[name] = {'x': landmark['x']!, 'y': landmark['y']!};
+    }
+    return anchors;
+  }
+
+  bool get _sitReachCameraAnchorChanged {
+    final current = _sitReachPoseAnchors();
+    if (current.length != _sitReachCalibrationAnchors.length ||
+        current.isEmpty) {
+      return true;
+    }
+    for (final entry in _sitReachCalibrationAnchors.entries) {
+      final now = current[entry.key];
+      if (now == null) return true;
+      final dx = now['x']! - entry.value['x']!;
+      final dy = now['y']! - entry.value['y']!;
+      if (math.sqrt(dx * dx + dy * dy) > 0.06) return true;
+    }
+    return false;
+  }
+
+  void _setSitReachCalibrationTap(double normalizedX) {
+    if (_assessmentStarted || widget.spec.id != 'sit_and_reach') return;
+    if (_sitReachRulerZeroX != null &&
+        _sitReachRulerMarkX == null &&
+        _sitReachPoseAnchors().length != 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Keep a clear side profile (shoulder through toe) and at least one wrist visible while calibrating.',
+          ),
+        ),
+      );
+      return;
+    }
+    setState(() {
+      if (_sitReachRulerZeroX == null || _sitReachRulerMarkX != null) {
+        _sitReachRulerZeroX = normalizedX;
+        _sitReachRulerMarkX = null;
+        _sitReachCalibrationAnchors = {};
+      } else {
+        _sitReachRulerMarkX = normalizedX;
+        _sitReachCalibrationAnchors = _sitReachPoseAnchors();
+      }
+    });
+  }
+
+  void _clearSitReachCalibration() {
+    setState(() {
+      _sitReachRulerZeroX = null;
+      _sitReachRulerMarkX = null;
+      _sitReachCalibrationAnchors = {};
+    });
   }
 
   Future<void> _bootstrapBackendAndCamera() async {
@@ -164,8 +312,7 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     _positioningCountdownTimer?.cancel();
-    _countdownRunId++;
-    _autoStartRunning = false;
+    _handsFreeAutoStart.cancel();
     _poseSequenceClock.stop();
     unawaited(_service.stopGuidanceSpeech());
     final controller = _cameraController;
@@ -192,9 +339,12 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       if (_positioningCountdownSeconds != null) {
         _cancelPositioningCountdown();
       }
-      if (_autoStartCountdownSeconds != null) {
+      if (_autoStartCountdownSeconds != null ||
+          (widget.spec.id == 'sit_and_reach' &&
+              _handsFreeAutoStart.isRunning)) {
         _cancelAutoStartCountdown(pausedByUser: false, silent: true);
       }
+      _autoStartPositionValid = false;
       unawaited(_service.stopGuidanceSpeech());
       final controller = _cameraController;
       if (controller != null) {
@@ -340,6 +490,10 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
   Future<void> _initCamera({CameraDescription? preferredCamera}) async {
     if (_isInitializingCamera) return;
 
+    if (widget.spec.id == 'sit_and_reach' && _handsFreeAutoStart.isRunning) {
+      _cancelAutoStartCountdown(pausedByUser: false, silent: true);
+    }
+    _autoStartPositionValid = false;
     _positioningCountdownTimer?.cancel();
     _positioningCountdownTimer = null;
     final previousController = _cameraController;
@@ -486,6 +640,9 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     final nextIndex = currentIndex < 0
         ? 0
         : (currentIndex + 1) % _availableCameras.length;
+    if (widget.spec.id == 'sit_and_reach') {
+      _clearSitReachCalibration();
+    }
     await _initCamera(preferredCamera: _availableCameras[nextIndex]);
   }
 
@@ -515,10 +672,27 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       await controller.startImageStream((CameraImage image) {
         _onCameraStreamImage(controller, image);
       });
-      if (mounted) setState(() => _isStreamingFrames = true);
+      if (mounted) {
+        setState(() {
+          _isStreamingFrames = true;
+          if (widget.spec.id == 'sit_and_reach' &&
+              !_assessmentStarted &&
+              !_handsFreeAutoStart.isRunning) {
+            _sitReachWorkflowStatus =
+                'Camera stream active. Waiting for verified position.';
+          }
+        });
+      }
     } catch (error) {
       debugPrint('Live camera stream unavailable: $error');
-      if (mounted) setState(() => _isStreamingFrames = false);
+      if (mounted) {
+        setState(() {
+          _isStreamingFrames = false;
+          if (widget.spec.id == 'sit_and_reach') {
+            _sitReachWorkflowStatus = 'Camera stream failed: $error';
+          }
+        });
+      }
     }
   }
 
@@ -559,6 +733,17 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     final bmpBase64 = _encodeCameraImageToBmpBase64(image, sensorOrientation);
     if (bmpBase64 == null) {
       _liveRequestInFlight = false;
+      _autoStartPositionValid = false;
+      if (_handsFreeAutoStart.isRunning) {
+        _cancelAutoStartCountdown(
+          pausedByUser: false,
+          reasonCue:
+              'Camera frames cannot be read. Reposition or restart the camera.',
+        );
+      }
+      _setSitReachWorkflowStatus(
+        'Camera frame format is unsupported; live verification cannot continue.',
+      );
       return;
     }
     unawaited(_verifyLiveFrameBase64(bmpBase64, isManualCheck: false));
@@ -587,6 +772,15 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       _applyOnDeviceDetection(res, isManualCheck: false);
     } catch (error) {
       debugPrint('On-device BlazePose frame failed: $error');
+      _setSitReachWorkflowStatus('Pose processing failed: $error');
+      _autoStartPositionValid = false;
+      if (_handsFreeAutoStart.isRunning) {
+        _cancelAutoStartCountdown(
+          pausedByUser: false,
+          reasonCue:
+              'Pose tracking failed. Reposition and wait for verification.',
+        );
+      }
     } finally {
       _liveRequestInFlight = false;
     }
@@ -595,6 +789,7 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
   void _applyOnDeviceDetection(
     Map<String, dynamic> raw, {
     required bool isManualCheck,
+    bool syncBackend = true,
   }) {
     final parsedLandmarks = <String, Map<String, double>>{};
     final rawLandmarks = raw['landmarks'];
@@ -607,6 +802,12 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
             'y': (v['y'] as num?)?.toDouble() ?? -1.0,
             'z': (v['z'] as num?)?.toDouble() ?? 0.0,
             'visibility': (v['visibility'] as num?)?.toDouble() ?? 0.0,
+            if (v['world_x'] is num)
+              'world_x': (v['world_x'] as num).toDouble(),
+            if (v['world_y'] is num)
+              'world_y': (v['world_y'] as num).toDouble(),
+            if (v['world_z'] is num)
+              'world_z': (v['world_z'] as num).toDouble(),
           };
         }
       }
@@ -617,6 +818,8 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         : <String, dynamic>{'ok': true, 'issues': const <String>[]};
 
     var shouldAutoCompleteVerticalJump = false;
+    var shouldAutoCompleteSitAndReach = false;
+    SitReachAutoCompletionUpdate? sitReachUpdate;
     if (_isRecordingPoseSequence &&
         _recordedObservations.length < 1800 &&
         _poseSequenceClock.isRunning) {
@@ -638,6 +841,19 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
           _poseSequenceClock.stop();
         }
       }
+      if (widget.spec.id == 'sit_and_reach' &&
+          !_sitReachAutoCompletionTriggered) {
+        sitReachUpdate = _sitReachAutoCompletionDetector?.addFrame(
+          parsedLandmarks,
+          timestampMs: timestampMs.toDouble(),
+          frameValid: frameQuality['ok'] != false,
+        );
+        if (sitReachUpdate?.shouldSubmit == true) {
+          _sitReachAutoCompletionTriggered = true;
+          _poseSequenceClock.stop();
+          shouldAutoCompleteSitAndReach = true;
+        }
+      }
     }
 
     // Smooth landmark coordinates via EMA to eliminate skeleton jitter.
@@ -645,6 +861,18 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     final local = _analyzeLandmarksLocally(smoothed, frameQuality);
     final frameHasAthlete = _hasReliableAthlete(parsedLandmarks);
     final framePassed = local['positioning_passed'] == true;
+    final profileScale = SitReachProfileScaleEstimator.estimate(
+      parsedLandmarks,
+      _sitReachProfileHeightCm,
+    );
+    if (widget.spec.id == 'sit_and_reach' &&
+        framePassed &&
+        profileScale != null &&
+        _sitReachCalibrationAnchors.isEmpty) {
+      _sitReachCalibrationAnchors = _sitReachPoseAnchors();
+    }
+    final sitReachScaleReady =
+        _sitReachRulerCalibrationIsReady || profileScale != null;
     final rawCorrections = List<Map<String, String>>.from(
       local['posture_corrections'] as List,
     );
@@ -729,6 +957,10 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     final verified = nextPhase == _DetectionPhase.verified;
     final cueUpdatedText = shouldUpdateCue ? desiredCue : null;
     final cueUpdatedSeverity = shouldUpdateCue ? desiredSeverity : null;
+    if (sitReachUpdate != null &&
+        sitReachUpdate.diagnostic != _sitReachWorkflowStatus) {
+      debugPrint('Sit and Reach workflow: ${sitReachUpdate.diagnostic}');
+    }
     setState(() {
       if (isManualCheck) _checkingFrame = false;
       _detectionPhase = nextPhase;
@@ -741,7 +973,22 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         _landmarks = smoothed;
         _landmarkCount = parsedLandmarks.length;
       }
-      _fullBodyVisible = local['full_body_visible'] == true;
+      _fullBodyVisible = widget.spec.id == 'sit_and_reach'
+          ? local['required_landmarks_visible'] == true
+          : local['full_body_visible'] == true;
+      if (widget.spec.id == 'sit_and_reach') {
+        _autoStartPositionValid = framePassed && sitReachScaleReady;
+        if (framePassed && !sitReachScaleReady && !_assessmentStarted) {
+          _sitReachWorkflowStatus = 'Pose verified, but no trustworthy scale is available. Load profile height or use the optional ruler reference.';
+        }
+        if (sitReachUpdate != null) {
+          _sitReachWorkflowStatus = sitReachUpdate.diagnostic;
+        } else if (!_assessmentStarted &&
+            !_handsFreeAutoStart.isRunning &&
+            !verified) {
+          _sitReachWorkflowStatus = 'Positioning check: $desiredCue';
+        }
+      }
       _positioningPassed = verified;
       _detectedAngles = Map<String, dynamic>.from(local['angles'] as Map);
       _visibilityChecks = Map<String, bool>.from(
@@ -768,8 +1015,27 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     });
 
     // Hands-free auto-start countdown management (keeps camera stream active!).
+    if (widget.spec.id == 'sit_and_reach' &&
+        !_assessmentStarted &&
+        !verified &&
+        !_handsFreeAutoStart.isRunning) {
+      _setSitReachWorkflowStatus('Positioning: $desiredCue');
+    }
+    final sitReachCameraShifted =
+        widget.spec.id == 'sit_and_reach' &&
+        framePassed &&
+        _sitReachCameraAnchorChanged;
     if (!_assessmentStarted && _autoStartEnabled && !isManualCheck) {
-      if (_autoStartCountdownSeconds != null) {
+      if (_handsFreeAutoStart.isRunning &&
+          widget.spec.id == 'sit_and_reach' &&
+          (!framePassed || sitReachCameraShifted)) {
+        _cancelAutoStartCountdown(
+          pausedByUser: false,
+          reasonCue: sitReachCameraShifted
+              ? 'Your feet or camera moved. Recalibrate the ruler before starting.'
+              : desiredCue,
+        );
+      } else if (_autoStartCountdownSeconds != null) {
         final lostCompletely = nextPhase == _DetectionPhase.searching;
         final brokeDuringCountdown =
             lostCompletely ||
@@ -797,10 +1063,11 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     // Forward real detected 33 landmarks to FastAPI for server connectivity
     // without letting stale HTTP responses overwrite fresher live UI state.
     final shouldSync =
-        isManualCheck ||
-        (!_backendSyncInFlight &&
-            _consecutiveBackendErrors < 3 &&
-            now.difference(_lastBackendSyncSent).inMilliseconds >= 600);
+        syncBackend &&
+        (isManualCheck ||
+            (!_backendSyncInFlight &&
+                _consecutiveBackendErrors < 3 &&
+                now.difference(_lastBackendSyncSent).inMilliseconds >= 600));
     if (shouldSync) {
       _lastBackendSyncSent = now;
       _backendSyncInFlight = true;
@@ -813,6 +1080,12 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       );
     }
     if (shouldAutoCompleteVerticalJump && mounted) {
+      unawaited(_submitAndAnalyze());
+    }
+    if (shouldAutoCompleteSitAndReach && mounted) {
+      debugPrint(
+        'Sit and Reach workflow: maximum hold detected; submitting recorded sequence.',
+      );
       unawaited(_submitAndAnalyze());
     }
   }
@@ -871,7 +1144,7 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         }
         return 'Place phone side-on 2–3 m away showing your hips, knees, and ankles.';
       case 'sit_and_reach':
-        return 'Place phone side-on at floor level showing your legs and reaching hands.';
+        return 'Place the phone at floor height in a true side view. Keep your shoulder, hip, straight leg, foot, and reaching wrists visible; keep the phone fixed.';
       case 'ruler_drop':
         return 'Place phone close from the side showing your catching hand and the ruler.';
       case 'y_balance':
@@ -884,6 +1157,9 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
   }
 
   String _executionHint() {
+    if (widget.spec.id == 'sit_and_reach') {
+      return 'Reach forward slowly and hold your maximum comfortable position. The wrist-tracked estimate submits automatically.';
+    }
     if (widget.spec.liveStartPrompt.isNotEmpty) {
       return widget.spec.liveStartPrompt;
     }
@@ -984,72 +1260,136 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     unawaited(_service.speakGuidance(clean, flush: true));
   }
 
+  void _setSitReachWorkflowStatus(String status) {
+    if (widget.spec.id != 'sit_and_reach' ||
+        status == _sitReachWorkflowStatus) {
+      return;
+    }
+    debugPrint('Sit and Reach workflow: $status');
+    if (!mounted) {
+      _sitReachWorkflowStatus = status;
+      return;
+    }
+    setState(() => _sitReachWorkflowStatus = status);
+  }
+
   /// Utterance-synchronized 3 -> 2 -> 1 -> Go! countdown.
   /// Each spoken number finishes completely before the next number starts,
   /// and recording begins ONLY after "Go!" finishes.
   void _beginAutoStartCountdown() {
-    if (_autoStartRunning ||
+    if (_handsFreeAutoStart.isRunning ||
         _assessmentStarted ||
+        _assessmentStartInProgress ||
         _checkingFrame ||
         !_autoStartEnabled) {
       return;
     }
-    _autoStartRunning = true;
-    final runId = ++_countdownRunId;
-    unawaited(_runSynchronizedCountdown(runId));
+    if (widget.spec.id == 'sit_and_reach') {
+      if (_detectionPhase != _DetectionPhase.verified ||
+          !_autoStartPositionValid ||
+          !_isStreamingFrames) {
+        _setSitReachWorkflowStatus(
+          !_isStreamingFrames
+              ? 'Position verified, but the camera stream is not active.'
+              : 'Waiting for stable Sit and Reach position verification.',
+        );
+        return;
+      }
+      if (!_sitReachCalibrationIsReady) {
+        _setSitReachWorkflowStatus(
+          'Position verified. Load profile height or use the optional reference to estimate centimetres.',
+        );
+        if (_stableCue !=
+            'A physical scale reference is needed before starting.') {
+          setState(() {
+            _stableCue =
+                'A physical scale reference is needed before starting.';
+            _stableCueSeverity = 'warning';
+          });
+        }
+        return;
+      }
+      if (_sitReachCameraAnchorChanged) {
+        _clearSitReachCalibration();
+        _setSitReachWorkflowStatus(
+          'Countdown blocked: camera or foot framing changed; recalibrate.',
+        );
+        setState(() {
+          _stableCue = _sitReachRulerCalibrationIsReady
+              ? 'Your feet or camera moved. Recalibrate the ruler before starting.'
+              : 'Your feet or camera moved. Hold still so the camera can reverify position.';
+          _stableCueSeverity = 'warning';
+        });
+        return;
+      }
+      _setSitReachWorkflowStatus(
+        'Position verified and scale estimate ready. Starting 3-second countdown.',
+      );
+    }
+    unawaited(_runSynchronizedCountdown());
   }
 
-  Future<void> _runSynchronizedCountdown(int runId) async {
-    bool isActive() =>
+  Future<void> _runSynchronizedCountdown() async {
+    bool isValid() =>
         mounted &&
-        runId == _countdownRunId &&
         !_assessmentStarted &&
-        _autoStartEnabled;
+        !_assessmentStartInProgress &&
+        _autoStartEnabled &&
+        (widget.spec.id != 'sit_and_reach' ||
+            (_autoStartPositionValid &&
+                _detectionPhase == _DetectionPhase.verified &&
+                _isStreamingFrames &&
+                _sitReachCalibrationIsReady &&
+                !_sitReachCameraAnchorChanged));
 
-    // Stop any previous guidance phrase cleanly before saying "Three".
-    await _service.stopGuidanceSpeech();
-    await Future<void>.delayed(const Duration(milliseconds: 140));
-    if (!isActive()) return;
+    await _handsFreeAutoStart.run(
+      isValid: isValid,
+      beforeStart: () async {
+        await _service.stopGuidanceSpeech();
+        await Future<void>.delayed(const Duration(milliseconds: 140));
+      },
+      onCountdown: (seconds) async {
+        if (widget.spec.id == 'sit_and_reach') {
+          _setSitReachWorkflowStatus(
+            'Hands-free countdown: $seconds. Position and camera stream are being monitored.',
+          );
+        }
+        setState(() {
+          _autoStartCountdownSeconds = seconds;
+          _stableCue = 'Hold still. Starting in $seconds...';
+          _stableCueSeverity = 'ok';
+          _lastCueChangedAt = DateTime.now();
+        });
+        if (_voiceGuidanceEnabled) {
+          await _service.speakGuidanceAndWait(
+            const {3: 'Three', 2: 'Two', 1: 'One'}[seconds]!,
+            flush: false,
+          );
+        }
+      },
+      onStart: () async {
+        if (!isValid()) return false;
+        final startCue = widget.spec.id == 'sit_and_reach'
+            ? 'Go! Begin your forward reach.'
+            : 'Go! Perform one jump and land softly.';
+        setState(() {
+          _autoStartCountdownSeconds = null;
+          _stableCue = startCue;
+          _stableCueSeverity = 'ok';
+          _lastCueChangedAt = DateTime.now();
+        });
 
-    const steps = <(int, String)>[(3, 'Three'), (2, 'Two'), (1, 'One')];
-
-    for (final (numVal, spokenWord) in steps) {
-      if (!isActive()) return;
-      final stepStart = DateTime.now();
-      setState(() {
-        _autoStartCountdownSeconds = numVal;
-        _stableCue = 'Hold still. Starting in $numVal...';
-        _stableCueSeverity = 'ok';
-        _lastCueChangedAt = stepStart;
-      });
-
-      if (_voiceGuidanceEnabled) {
-        await _service.speakGuidanceAndWait(spokenWord, flush: false);
-      }
-      if (!isActive()) return;
-
-      // Ensure each visual digit stays clearly visible for at least 950 ms.
-      final elapsedMs = DateTime.now().difference(stepStart).inMilliseconds;
-      if (elapsedMs < 950) {
-        await Future<void>.delayed(Duration(milliseconds: 950 - elapsedMs));
-      }
+        if (_voiceGuidanceEnabled) {
+          await _service.speakGuidanceAndWait('Go!', flush: false);
+        }
+        if (!isValid()) return false;
+        await _startAssessment(fromAutoStart: true);
+        return _assessmentStarted;
+      },
+    );
+    if (mounted && !_assessmentStarted) {
+      setState(() => _autoStartCountdownSeconds = null);
     }
-
-    if (!isActive()) return;
-    setState(() {
-      _autoStartCountdownSeconds = null;
-      _stableCue = 'Go! Perform one jump and land softly.';
-      _stableCueSeverity = 'ok';
-      _lastCueChangedAt = DateTime.now();
-    });
-
-    if (_voiceGuidanceEnabled) {
-      await _service.speakGuidanceAndWait('Go!', flush: false);
-    }
-    if (!isActive()) return;
-
-    _autoStartRunning = false;
-    await _startAssessment();
   }
 
   void _cancelAutoStartCountdown({
@@ -1057,10 +1397,16 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     String? reasonCue,
     bool silent = false,
   }) {
-    _countdownRunId++;
-    _autoStartRunning = false;
+    _handsFreeAutoStart.cancel();
     unawaited(_service.stopGuidanceSpeech());
     if (!mounted) return;
+    if (widget.spec.id == 'sit_and_reach') {
+      _setSitReachWorkflowStatus(
+        reasonCue == null
+            ? 'Hands-free countdown cancelled.'
+            : 'Countdown cancelled: $reasonCue',
+      );
+    }
     setState(() {
       _autoStartCountdownSeconds = null;
       if (pausedByUser) _autoStartPausedByUser = true;
@@ -1244,6 +1590,10 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
   void _beginPositioningCountdown() {
     if (_checkingFrame || _positioningCountdownTimer?.isActive == true) return;
 
+    if (widget.spec.id == 'sit_and_reach' && _handsFreeAutoStart.isRunning) {
+      _cancelAutoStartCountdown(pausedByUser: false, silent: true);
+    }
+
     final controller = _cameraController;
     if (controller == null || !controller.value.isInitialized) {
       setState(() {
@@ -1389,7 +1739,7 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       final visibilityChecks = rawVis is Map
           ? rawVis.map((k, v) => MapEntry(k.toString(), v == true))
           : <String, bool>{};
-      if (rawFullBodyChecks is Map) {
+      if (rawFullBodyChecks is Map && widget.spec.id != 'sit_and_reach') {
         visibilityChecks.addAll(
           rawFullBodyChecks.map((k, v) => MapEntry(k.toString(), v == true)),
         );
@@ -1405,9 +1755,25 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
               'y': (v['y'] as num?)?.toDouble() ?? -1.0,
               'z': (v['z'] as num?)?.toDouble() ?? 0.0,
               'visibility': (v['visibility'] as num?)?.toDouble() ?? 0.0,
+              if (v['world_x'] is num)
+                'world_x': (v['world_x'] as num).toDouble(),
+              if (v['world_y'] is num)
+                'world_y': (v['world_y'] as num).toDouble(),
+              if (v['world_z'] is num)
+                'world_z': (v['world_z'] as num).toDouble(),
             };
           }
         }
+      }
+      if (!_service.supportsOnDevicePose) {
+        _applyOnDeviceDetection(
+          {
+            'landmarks': parsedLandmarks,
+            'frame_quality': result['frame_quality'],
+          },
+          isManualCheck: isManualCheck,
+          syncBackend: false,
+        );
       }
 
       final parsedConnections = <List<String>>[];
@@ -1467,19 +1833,26 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
             : const [];
         _postureCorrections = parsedCorrections;
         _movementStatus = (result['movement_status'] as String?) ?? 'waiting';
-        _fullBodyVisible = result['full_body_visible'] == true;
+        _fullBodyVisible = widget.spec.id == 'sit_and_reach'
+            ? result['required_landmarks_visible'] == true
+            : result['full_body_visible'] == true;
         _landmarkCount =
             (result['landmark_count'] as num?)?.toInt() ??
             parsedLandmarks.length;
       });
     } on ApiException catch (error) {
       debugPrint('Frame verification error: $error');
+      _setSitReachWorkflowStatus('Backend positioning check failed: $error');
       if (!mounted) return;
       _consecutiveBackendErrors++;
       setState(() {
         _backendConnected =
             error.kind == ApiFailureKind.http ||
             error.kind == ApiFailureKind.invalidResponse;
+        if (widget.spec.id == 'sit_and_reach') {
+          _autoStartPositionValid = false;
+          _detectionPhase = _DetectionPhase.positioning;
+        }
         if (isManualCheck) _checkingFrame = false;
         _positioningPassed = false;
         _landmarks = const {};
@@ -1494,28 +1867,94 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
           ApiFailureKind.invalidResponse => 'Invalid response',
         };
       });
+      if (widget.spec.id == 'sit_and_reach' && _handsFreeAutoStart.isRunning) {
+        _cancelAutoStartCountdown(
+          pausedByUser: false,
+          reasonCue:
+              'Position verification failed. Wait for the backend and retry.',
+        );
+      }
     } catch (error) {
       debugPrint('Frame verification failed: $error');
+      _setSitReachWorkflowStatus('Live positioning check failed: $error');
       if (!mounted) return;
       _consecutiveBackendErrors++;
       setState(() {
+        if (widget.spec.id == 'sit_and_reach') {
+          _autoStartPositionValid = false;
+          _detectionPhase = _DetectionPhase.positioning;
+        }
         if (isManualCheck) _checkingFrame = false;
         _positioningPassed = false;
         _detectorStatus = 'Frame verification failed';
       });
+      if (widget.spec.id == 'sit_and_reach' && _handsFreeAutoStart.isRunning) {
+        _cancelAutoStartCountdown(
+          pausedByUser: false,
+          reasonCue: 'Position verification failed. Reposition and retry.',
+        );
+      }
     } finally {
       _liveRequestInFlight = false;
     }
   }
 
-  Future<void> _startAssessment() async {
-    _countdownRunId++;
-    _autoStartRunning = false;
+  Future<void> _startAssessment({bool fromAutoStart = false}) async {
+    if (_assessmentStarted || _assessmentStartInProgress) return;
+    if (!fromAutoStart && _handsFreeAutoStart.isRunning) {
+      _cancelAutoStartCountdown(pausedByUser: false, silent: true);
+    }
+    _assessmentStartInProgress = true;
+    try {
+      await _startAssessmentImpl();
+    } finally {
+      _assessmentStartInProgress = false;
+    }
+  }
+
+  Future<void> _startAssessmentImpl() async {
+    if (widget.spec.id == 'sit_and_reach' && !_sitReachCalibrationIsReady) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Load a valid profile height or use the optional ruler reference before starting.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (widget.spec.id == 'sit_and_reach' &&
+        !_sitReachRulerCalibrationIsReady &&
+        _sitReachCalibrationAnchors.isEmpty) {
+      _sitReachCalibrationAnchors = _sitReachPoseAnchors();
+    }
+    if (widget.spec.id == 'sit_and_reach' && _sitReachCameraAnchorChanged) {
+      if (_sitReachRulerCalibrationIsReady) {
+        _clearSitReachCalibration();
+      } else {
+        _sitReachCalibrationAnchors = _sitReachPoseAnchors();
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Your camera framing or seated position changed. Hold the phone steady and wait for positioning to be verified again.',
+          ),
+        ),
+      );
+      return;
+    }
     _autoStartCountdownSeconds = null;
     final controller = _cameraController;
+    final hasLivePoseStream =
+        _service.supportsOnDevicePose ||
+        (widget.spec.id == 'sit_and_reach' && !kIsWeb && _isStreamingFrames);
     final usePoseSequence =
-        _service.supportsOnDevicePose &&
-        const {'y_balance', 'vertical_jump'}.contains(widget.spec.id) &&
+        hasLivePoseStream &&
+        const {
+          'y_balance',
+          'vertical_jump',
+          'sit_and_reach',
+        }.contains(widget.spec.id) &&
         !(_manualOverrideEnabled && !_positioningPassed) &&
         controller != null &&
         controller.value.isInitialized;
@@ -1523,17 +1962,20 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     final useVideoRecording =
         ((widget.spec.id == 'ruler_drop' &&
                 !(_manualOverrideEnabled && !_positioningPassed)) ||
-            (widget.spec.id == 'vertical_jump' && !usePoseSequence)) &&
+            (widget.spec.id == 'vertical_jump' && !usePoseSequence) ||
+            (widget.spec.id == 'sit_and_reach' && !usePoseSequence)) &&
         controller != null &&
         controller.value.isInitialized &&
         !kIsWeb;
 
-    if (widget.spec.id == 'vertical_jump' &&
-        (controller == null || !controller.value.isInitialized)) {
+    if (const {'vertical_jump', 'sit_and_reach'}.contains(widget.spec.id) &&
+        (controller == null ||
+            !controller.value.isInitialized ||
+            (widget.spec.id == 'sit_and_reach' && kIsWeb))) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'A working camera is required for an AI vertical-jump assessment.',
+            'A working camera is required for this AI fitness assessment.',
           ),
         ),
       );
@@ -1546,6 +1988,25 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       if (widget.spec.id == 'vertical_jump') {
         _verticalJumpLandingDetector = VerticalJumpLandingDetector();
         _autoCompletionTriggered = false;
+      } else if (widget.spec.id == 'sit_and_reach') {
+        _sitReachAutoCompletionDetector = SitReachAutoCompletionDetector(
+          rulerZeroX: _sitReachRulerCalibrationIsReady
+              ? _sitReachRulerZeroX
+              : null,
+          rulerMarkX: _sitReachRulerCalibrationIsReady
+              ? _sitReachRulerMarkX
+              : null,
+          rulerSpanCm: _sitReachRulerCalibrationIsReady
+              ? _sitReachRulerSpanCm
+              : null,
+          calibrationAnchors: _sitReachCalibrationAnchors,
+          profileHeightCm: _sitReachRulerCalibrationIsReady
+              ? null
+              : _sitReachProfileHeightCm,
+          mirrorX:
+              controller.description.lensDirection == CameraLensDirection.front,
+        );
+        _sitReachAutoCompletionTriggered = false;
       }
       _poseSequenceClock
         ..reset()
@@ -1564,8 +2025,8 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         _isRecordingPoseSequence = false;
       } catch (error) {
         _videoRecordingMode = false;
-        if (widget.spec.id == 'vertical_jump') {
-          debugPrint('Vertical Jump video recording could not start: $error');
+        if (const {'vertical_jump', 'sit_and_reach'}.contains(widget.spec.id)) {
+          debugPrint('Fitness video recording could not start: $error');
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
@@ -1592,6 +2053,13 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       _stableCueSeverity = 'info';
       _lastCueChangedAt = DateTime.now();
     });
+    if (widget.spec.id == 'sit_and_reach') {
+      _setSitReachWorkflowStatus(
+        usePoseSequence
+            ? 'Recording started. Reach forward slowly and hold your maximum reach.'
+            : 'Video recording started. Live auto-detection is unavailable on this device.',
+      );
+    }
     if (_voiceGuidanceEnabled && startPrompt.isNotEmpty) {
       unawaited(_service.speakGuidance(startPrompt, flush: false));
     }
@@ -1654,13 +2122,32 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         widget.spec.id == 'vertical_jump' &&
         (isRecordingVideo || isPoseSequenceVerticalJump);
     final isAiRulerDrop = widget.spec.id == 'ruler_drop' && isRecordingVideo;
+    final isAiSitAndReachPoseSequence =
+        widget.spec.id == 'sit_and_reach' &&
+        _isRecordingPoseSequence &&
+        _recordedObservations.isNotEmpty;
+    final isAiSitAndReachVideo =
+        widget.spec.id == 'sit_and_reach' && isRecordingVideo;
+    final canUseSitReachProfileEstimate =
+        widget.spec.id == 'sit_and_reach' &&
+        !_sitReachRulerCalibrationIsReady &&
+        _sitReachProfileHeightCm != null;
     if (widget.spec.id != 'wall_toss' &&
         !isAiVerticalJump &&
         !isAiRulerDrop &&
+        !canUseSitReachProfileEstimate &&
         !(_formKey.currentState?.validate() ?? false)) {
+      _setSitReachWorkflowStatus(
+        'Analysis blocked: check the ruler distance and calibration form.',
+      );
       return;
     }
 
+    _setSitReachWorkflowStatus(
+      canUseSitReachProfileEstimate
+          ? 'Submitting the profile-height-adjusted 3D estimate for analysis.'
+          : 'Submitting recorded pose sequence for calibrated reach analysis.',
+    );
     setState(() => _isAnalyzing = true);
 
     try {
@@ -1797,36 +2284,104 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
           };
 
         case 'sit_and_reach':
-          final reachCm = double.parse(_inputA.text.trim());
-          try {
-            final apiRes = await _service.analyzeSessionRemote({
-              'test_id': 'sit_and_reach',
-              'sit_and_reach_cm': reachCm,
-            });
-            resultValue = (apiRes['result_value'] as num).toDouble();
-            feedback = ((apiRes['feedback'] as Iterable?) ?? const [])
-                .map((e) => e.toString())
-                .toList();
-          } on ApiException catch (error) {
-            if (error.statusCode != null) rethrow;
-            resultValue = double.parse(reachCm.toStringAsFixed(1));
-            source = 'Manual Measurement (Backend Offline)';
-            feedback = [
-              'Recorded sit-and-reach device reading: ${resultValue.toStringAsFixed(1)} cm.',
-              'The backend was offline; this is a supervised manual measurement.',
-            ];
+          final useRulerScale = _sitReachRulerCalibrationIsReady;
+          if (!useRulerScale && _sitReachProfileHeightCm == null) {
+            throw const FormatException(
+              'No profile-height scale or optional ruler reference is available.',
+            );
           }
+          if (!isAiSitAndReachPoseSequence && !isAiSitAndReachVideo) {
+            throw const FormatException(
+              'No Sit and Reach recording is available. Start a new camera assessment and retry.',
+            );
+          }
+          final mirrorX =
+              controller?.description.lensDirection ==
+              CameraLensDirection.front;
+          late final Map<String, dynamic> apiRes;
+          if (isAiSitAndReachPoseSequence) {
+            _isRecordingPoseSequence = false;
+            _poseSequenceClock.stop();
+            apiRes = await _service.analyzeSitAndReachPoseSequence(
+              observations: List<Map<String, dynamic>>.from(
+                _recordedObservations,
+              ),
+              rulerZeroX: useRulerScale ? _sitReachRulerZeroX : null,
+              rulerMarkX: useRulerScale ? _sitReachRulerMarkX : null,
+              rulerSpanCm: useRulerScale ? _sitReachRulerSpanCm : null,
+              calibrationAnchors: useRulerScale
+                  ? _sitReachCalibrationAnchors
+                  : const {},
+              profileHeightCm: useRulerScale ? null : _sitReachProfileHeightCm,
+              mirrorX: mirrorX,
+              detector: _service.supportsOnDevicePose
+                  ? 'mediapipe_android_blazepose'
+                  : 'backend_pose_stream',
+            );
+          } else {
+            final recording = await controller!.stopVideoRecording();
+            _videoRecordingMode = false;
+            apiRes = await _service.analyzeSitAndReachVideo(
+              videoBytes: await recording.readAsBytes(),
+              fileName: recording.name,
+              contentType: recording.mimeType ?? 'video/mp4',
+              rulerZeroX: _sitReachRulerZeroX,
+              rulerMarkX: _sitReachRulerMarkX,
+              rulerSpanCm: _sitReachRulerSpanCm,
+              calibrationAnchors: _sitReachCalibrationAnchors,
+              profileHeightCm: useRulerScale ? null : _sitReachProfileHeightCm,
+              mirrorX: mirrorX,
+            );
+          }
+          final rawResult = apiRes['result_value'];
+          final rawDetails = apiRes['details'];
+          final hasAcceptedScale =
+              apiRes['calibrated'] == true ||
+              (apiRes['calibrated'] == false &&
+                  apiRes['measurement_confidence'] == 'low' &&
+                  apiRes['measurement_accuracy_validated'] == false);
+          if (rawResult is! num ||
+              !rawResult.isFinite ||
+              apiRes['unit'] != 'cm' ||
+              !hasAcceptedScale ||
+              apiRes['ai_assessment'] != true ||
+              apiRes['assessment_status'] != 'completed' ||
+              rawDetails is! Map ||
+              rawDetails['detected'] != true) {
+            throw const FormatException(
+              'The backend did not return a valid Sit and Reach assessment.',
+            );
+          }
+          final details = Map<String, dynamic>.from(rawDetails);
+          resultValue = rawResult.toDouble();
           unit = 'cm';
-          measurementMethod = 'manual_calibrated_test_device_reading';
-          metrics = {'reach_cm': resultValue, 'heel_reference_cm': 38.0};
-          if (feedback.isEmpty) {
-            feedback = [
-              'Recorded sit-and-reach score: ${resultValue.toStringAsFixed(1)} cm.',
-              resultValue < 38.0
-                  ? 'Below the 38 cm (15 in) heel-line reference (NSCA 3rd Ed., p. 267).'
-                  : 'At or beyond the 38 cm (15 in) heel-line reference (NSCA 3rd Ed., p. 267).',
-            ];
-          }
+          calibrated = apiRes['calibrated'] == true;
+          aiAssessment = true;
+          source = useRulerScale
+              ? 'AI BlazePose + Optional Ruler Reference'
+              : 'AI BlazePose 3D + Profile-Height Estimate (Low Confidence)';
+          measurementMethod =
+              details['measurement_method'] as String? ??
+              'mediapipe_wrist_proxy_and_ruler_scale';
+          validationStatus = 'AI seated reach and brief hold detected';
+          _setSitReachWorkflowStatus(
+            calibrated
+                ? 'Reference-calibrated result: ${resultValue.toStringAsFixed(1)} cm. Opening result.'
+                : 'Low-confidence estimate: ${resultValue.toStringAsFixed(1)} cm. Not physically validated.',
+          );
+          metrics = {
+            ...details,
+            'ai_assessment': true,
+            'measurement_confidence': apiRes['measurement_confidence'],
+            'measurement_accuracy_validated':
+                apiRes['measurement_accuracy_validated'] == true,
+            'detector': apiRes['detector'],
+            'frame_count':
+                apiRes['frame_count'] ?? details['tracked_frame_count'],
+          };
+          feedback = ((apiRes['feedback'] as Iterable?) ?? const [])
+              .map((entry) => entry.toString())
+              .toList();
 
         case 'ruler_drop':
           if (isAiRulerDrop) {
@@ -2055,6 +2610,9 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       }
 
       if (!mounted) return;
+      _setSitReachWorkflowStatus(
+        'Analysis complete: ${resultValue.toStringAsFixed(1)} $unit. Showing the result.',
+      );
       setState(() => _isAnalyzing = false);
       _speakCue('Assessment completed.', force: true);
       Navigator.of(context).push(
@@ -2069,11 +2627,21 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
             assessmentSource: source,
             feedback: feedback,
             secondaryMetrics: metrics,
+            onRetry: widget.spec.id == 'sit_and_reach'
+                ? () {
+                    _resetAfterFailedAttempt();
+                    final camera = _cameraController;
+                    if (camera != null) {
+                      unawaited(_startImageStreamIfPossible(camera));
+                    }
+                  }
+                : null,
           ),
         ),
       );
     } on FormatException catch (e) {
       if (!mounted) return;
+      _setSitReachWorkflowStatus('Analysis blocked: ${e.message}');
       _resetAfterFailedAttempt();
       await _showRetryAssessmentDialog(
         title: 'Recording Needs a Retry',
@@ -2081,6 +2649,9 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       );
     } on ApiException catch (e) {
       if (!mounted) return;
+      _setSitReachWorkflowStatus(
+        'Analysis request failed${e.statusCode == null ? '' : ' (${e.statusCode})'}: ${e.message}',
+      );
       _resetAfterFailedAttempt();
       final cleanMsg = e.message.trim().isNotEmpty
           ? e.message.trim()
@@ -2093,6 +2664,7 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       );
     } catch (error) {
       if (!mounted) return;
+      _setSitReachWorkflowStatus('Workflow failed: $error');
       if (widget.spec.id == 'vertical_jump') {
         debugPrint('Vertical Jump analysis failed: $error');
       }
@@ -2118,6 +2690,15 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         _autoCompletionTriggered = false;
         _assessmentStarted = false;
         _autoStartPausedByUser = false;
+        _consecutivePassFrames = 0;
+        _consecutiveFailFrames = 0;
+        _detectionPhase = _DetectionPhase.positioning;
+      } else if (widget.spec.id == 'sit_and_reach') {
+        _assessmentStarted = false;
+        _autoStartPausedByUser = false;
+        _autoStartPositionValid = false;
+        _sitReachAutoCompletionDetector = null;
+        _sitReachAutoCompletionTriggered = false;
         _consecutivePassFrames = 0;
         _consecutiveFailFrames = 0;
         _detectionPhase = _DetectionPhase.positioning;
@@ -2668,37 +3249,75 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         children: [
           AspectRatio(
             aspectRatio: 3 / 4.15,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                CameraPreview(_cameraController!),
-                if (_landmarks.isNotEmpty)
-                  CustomPaint(
-                    painter: _PoseSkeletonPainter(
-                      landmarks: _landmarks,
-                      connections: _skeletonConnections,
-                      postureCorrections: _postureCorrections,
-                      angles: _detectedAngles,
-                      mirrorHorizontal:
-                          _cameraController!.description.lensDirection ==
-                          CameraLensDirection.front,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapDown:
+                          widget.spec.id == 'sit_and_reach' &&
+                              _showSitReachRulerCalibration &&
+                              !_assessmentStarted
+                          ? (details) => _setSitReachCalibrationTap(
+                              (details.localPosition.dx / width)
+                                  .clamp(0.0, 1.0)
+                                  .toDouble(),
+                            )
+                          : null,
+                      child: CameraPreview(_cameraController!),
                     ),
-                  ),
-                // Single smooth status pill at top-left of preview.
-                Positioned(
-                  top: 12,
-                  left: 12,
-                  child: _PreviewStatusPill(
-                    phase: _detectionPhase,
-                    assessmentStarted: _assessmentStarted,
-                    isRecording:
-                        _isRecordingPoseSequence || _videoRecordingMode,
-                    verifyProgress:
-                        (_consecutivePassFrames / _framesToVerifyPosition)
-                            .clamp(0.0, 1.0),
-                  ),
-                ),
-              ],
+                    if (_landmarks.isNotEmpty)
+                      CustomPaint(
+                        painter: _PoseSkeletonPainter(
+                          landmarks: _landmarks,
+                          connections: _skeletonConnections,
+                          postureCorrections: _postureCorrections,
+                          angles: _detectedAngles,
+                          mirrorHorizontal:
+                              _cameraController!.description.lensDirection ==
+                              CameraLensDirection.front,
+                        ),
+                      ),
+                    if (widget.spec.id == 'sit_and_reach' &&
+                        _showSitReachRulerCalibration &&
+                        _sitReachRulerZeroX != null)
+                      Positioned(
+                        left: (_sitReachRulerZeroX! * width - 18)
+                            .clamp(0.0, width - 36)
+                            .toDouble(),
+                        top: constraints.maxHeight * 0.58,
+                        child: const _RulerCalibrationMarker(label: '0'),
+                      ),
+                    if (widget.spec.id == 'sit_and_reach' &&
+                        _showSitReachRulerCalibration &&
+                        _sitReachRulerMarkX != null)
+                      Positioned(
+                        left: (_sitReachRulerMarkX! * width - 18)
+                            .clamp(0.0, width - 36)
+                            .toDouble(),
+                        top: constraints.maxHeight * 0.58,
+                        child: const _RulerCalibrationMarker(label: 'cm'),
+                      ),
+                    // Single smooth status pill at top-left of preview.
+                    Positioned(
+                      top: 12,
+                      left: 12,
+                      child: _PreviewStatusPill(
+                        phase: _detectionPhase,
+                        assessmentStarted: _assessmentStarted,
+                        isRecording:
+                            _isRecordingPoseSequence || _videoRecordingMode,
+                        verifyProgress:
+                            (_consecutivePassFrames / _framesToVerifyPosition)
+                                .clamp(0.0, 1.0),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
           if (_availableCameras.length > 1)
@@ -2859,6 +3478,30 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
               ),
             ),
           ),
+          if (widget.spec.id == 'sit_and_reach') ...[
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.monitor_heart_outlined,
+                  color: AppColors.electricBlueBright,
+                  size: 15,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    _sitReachWorkflowStatus,
+                    style: const TextStyle(
+                      color: AppColors.mutedWhite,
+                      fontSize: 11.5,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -2950,7 +3593,10 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
                         _autoStartEnabled = v;
                         _autoStartPausedByUser = false;
                       });
-                      if (!v && _autoStartCountdownSeconds != null) {
+                      if (!v &&
+                          (_autoStartCountdownSeconds != null ||
+                              (widget.spec.id == 'sit_and_reach' &&
+                                  _handsFreeAutoStart.isRunning))) {
                         _cancelAutoStartCountdown(
                           pausedByUser: false,
                           silent: true,
@@ -2980,7 +3626,7 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
                     runSpacing: 6,
                     children: [
                       _StatusPill(
-                        label: 'Landmarks: $_landmarkCount/33',
+                        label: 'Pose points: $_landmarkCount/33',
                         ok: _landmarkCount >= 20,
                       ),
                       _StatusPill(
@@ -2990,7 +3636,11 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
                         ok: _isStreamingFrames,
                       ),
                       _StatusPill(
-                        label: _fullBodyVisible
+                        label: widget.spec.id == 'sit_and_reach'
+                            ? _fullBodyVisible
+                                  ? 'Side Profile: Ready'
+                                  : 'Side Profile: Adjust'
+                            : _fullBodyVisible
                             ? 'Full Body: Yes'
                             : 'Full Body: No',
                         ok: _fullBodyVisible,
@@ -3085,6 +3735,150 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
   }
 
   Widget _buildMeasurementForm() {
+    if (widget.spec.id == 'sit_and_reach') {
+      if (!_showSitReachRulerCalibration) {
+        return Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: AppColors.cardNavy,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AppColors.electricBlue),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Automatic 3D Reach Estimate',
+                style: TextStyle(
+                  color: AppColors.white,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _sitReachProfileHeightCm == null
+                    ? 'A saved athlete profile height is unavailable. Add a profile height or choose an optional ruler reference to estimate centimetres.'
+                    : 'Uses your saved height to adjust MediaPipe 3D body landmarks and tracks wrist position relative to your toe plane. Estimate confidence is low and it has not been validated against a physical reference.',
+                style: const TextStyle(
+                  color: AppColors.mutedWhite,
+                  fontSize: 13,
+                  height: 1.45,
+                ),
+              ),
+              if (_sitReachProfileHeightCm != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Profile height: ${_sitReachProfileHeightCm!.toStringAsFixed(1)} cm · estimate only',
+                  style: const TextStyle(
+                    color: Colors.amberAccent,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () =>
+                    setState(() => _showSitReachRulerCalibration = true),
+                icon: const Icon(Icons.straighten_rounded, size: 18),
+                label: const Text('Use optional ruler reference'),
+              ),
+            ],
+          ),
+        );
+      }
+      return Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          color: AppColors.cardNavy,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: AppColors.electricBlue),
+        ),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Optional Ruler Reference',
+                style: TextStyle(
+                  color: AppColors.white,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Lay the ruler flat in the reach direction, with its zero aligned to the plane across your toe tips. Tap the zero mark on the live view, then tap a second visible ruler mark. Keep the ruler and your reach in the same floor plane.',
+                style: TextStyle(
+                  color: AppColors.mutedWhite,
+                  fontSize: 13,
+                  height: 1.45,
+                ),
+              ),
+              const SizedBox(height: 12),
+              _numInput(
+                _inputA,
+                'Distance between the selected marks (cm)',
+                'e.g. 10',
+              ),
+              const SizedBox(height: 10),
+              Text(
+                _sitReachRulerZeroX == null
+                    ? 'Camera view: tap the ruler zero mark.'
+                    : _sitReachRulerMarkX == null
+                    ? 'Now tap the second ruler mark matching the entered distance.'
+                    : _sitReachRulerCalibrationIsReady
+                    ? 'Ruler scale calibrated. The marked zero is the toe reference plane.'
+                    : 'Calibration marks are too close. Tap the zero, then a farther mark.',
+                style: TextStyle(
+                  color: _sitReachRulerCalibrationIsReady
+                      ? Colors.greenAccent
+                      : AppColors.electricBlueBright,
+                  fontSize: 12.5,
+                  height: 1.4,
+                ),
+              ),
+              if (_sitReachRulerCalibrationIsReady) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Calibration complete: remove the ruler before recording. Do not move the phone or your feet; the app checks the toe/ankle framing and will require recalibration if it shifts.',
+                  style: TextStyle(
+                    color: Colors.greenAccent,
+                    fontSize: 12.5,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: _sitReachRulerZeroX == null
+                      ? null
+                      : _clearSitReachCalibration,
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('Reset ruler marks'),
+                ),
+              ),
+              const Text(
+                'This physical reference replaces the low-confidence profile estimate. BlazePose wrist tracking is a hand proxy, not fingertip tracking.',
+                style: TextStyle(
+                  color: AppColors.mutedWhite,
+                  fontSize: 12.5,
+                  height: 1.4,
+                ),
+              ),
+              TextButton(
+                onPressed: () =>
+                    setState(() => _showSitReachRulerCalibration = false),
+                child: const Text('Return to automatic profile estimate'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     if (widget.spec.id == 'vertical_jump' &&
         !(_manualOverrideEnabled && !_positioningPassed)) {
       return Container(
@@ -3226,7 +4020,7 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
             Text(
               switch (widget.spec.id) {
                 'one_rm' => 'Enter the weight you lifted and how many clean reps you completed.',
-                'sit_and_reach' => 'Read the cm mark your fingertips reached (38 cm lines up with your heels).',
+                'sit_and_reach' => 'Use the live camera view to calibrate the ruler using two marked positions.',
                 'ruler_drop' => 'Enter the cm mark on the ruler where your fingers caught it.',
                 'y_balance' => 'Enter each reach distance and your leg length in centimetres.',
                 _ => 'Enter the measurements you recorded during this test.',
@@ -3254,13 +4048,7 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
                   isInteger: true,
                 ),
               ],
-              'sit_and_reach' => [
-                _numInput(
-                  _inputA,
-                  'Reach Reading (cm, 38 cm = heel line)',
-                  'e.g. 42',
-                ),
-              ],
+              'sit_and_reach' => const <Widget>[],
               'ruler_drop' => [
                 _numInput(_inputA, 'Ruler Catch Distance (cm)', 'e.g. 16.5'),
               ],
@@ -3289,6 +4077,10 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
   }) {
     return TextFormField(
       controller: controller,
+      onChanged:
+          widget.spec.id == 'sit_and_reach' && identical(controller, _inputA)
+          ? (_) => setState(() {})
+          : null,
       keyboardType: TextInputType.numberWithOptions(decimal: !isInteger),
       style: const TextStyle(color: AppColors.white),
       validator: (value) {
@@ -3302,6 +4094,11 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         } else {
           final parsed = double.tryParse(text);
           if (parsed == null || parsed < 0) return 'Enter a valid number';
+          if (widget.spec.id == 'sit_and_reach' &&
+              identical(controller, _inputA) &&
+              (parsed == 0 || parsed > 100)) {
+            return 'Enter the ruler-mark distance in cm (up to 100 cm)';
+          }
         }
         return null;
       },
@@ -3317,11 +4114,13 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     );
   }
 
-  /// Converts an Android YUV420 camera frame to a compact, upright 24-bit BGR BMP
-  /// in pure Dart (zero shutter sound, zero disk writes, zero extra dependencies).
+  /// Converts a mobile camera frame to a compact upright 24-bit BGR BMP.
   String? _encodeCameraImageToBmpBase64(CameraImage image, int sensorRotation) {
-    if (image.format.group != ImageFormatGroup.yuv420 ||
-        image.planes.length < 3) {
+    final isYuv420 = image.format.group == ImageFormatGroup.yuv420;
+    final isBgra8888 = image.format.group == ImageFormatGroup.bgra8888;
+    if ((!isYuv420 && !isBgra8888) ||
+        (isYuv420 && image.planes.length < 3) ||
+        (isBgra8888 && image.planes.isEmpty)) {
       return null;
     }
     final srcW = image.width;
@@ -3356,35 +4155,48 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     header.setUint16(28, 24, Endian.little);
     header.setUint32(34, pixelDataSize, Endian.little);
 
-    final yPlane = image.planes[0];
-    final uPlane = image.planes[1];
-    final vPlane = image.planes[2];
-    final yRowStride = yPlane.bytesPerRow;
-    final uvRowStride = uPlane.bytesPerRow;
-    final uvPixelStride = uPlane.bytesPerPixel ?? 1;
-    final yBytes = yPlane.bytes;
-    final uBytes = uPlane.bytes;
-    final vBytes = vPlane.bytes;
+    final sourcePlane = image.planes[0];
+    final sourceBytes = sourcePlane.bytes;
+    final sourceRowStride = sourcePlane.bytesPerRow;
+    final sourcePixelStride = sourcePlane.bytesPerPixel ?? 4;
+    final yPlane = isYuv420 ? image.planes[0] : null;
+    final uPlane = isYuv420 ? image.planes[1] : null;
+    final vPlane = isYuv420 ? image.planes[2] : null;
+    final yRowStride = yPlane?.bytesPerRow ?? 0;
+    final uvRowStride = uPlane?.bytesPerRow ?? 0;
+    final uvPixelStride = uPlane?.bytesPerPixel ?? 1;
+    final yBytes = yPlane?.bytes ?? const <int>[];
+    final uBytes = uPlane?.bytes ?? const <int>[];
+    final vBytes = vPlane?.bytes ?? const <int>[];
 
     for (var sy = 0; sy < dh; sy++) {
       final iy = sy * step;
-      final yRow = iy * yRowStride;
-      final uvRow = (iy >> 1) * uvRowStride;
       for (var sx = 0; sx < dw; sx++) {
         final ix = sx * step;
-        final yIdx = yRow + ix;
-        final uvIdx = uvRow + (ix >> 1) * uvPixelStride;
-        if (yIdx >= yBytes.length ||
-            uvIdx >= uBytes.length ||
-            uvIdx >= vBytes.length) {
-          continue;
+        final int r;
+        final int g;
+        final int b;
+        if (isYuv420) {
+          final yIdx = iy * yRowStride + ix;
+          final uvIdx = (iy >> 1) * uvRowStride + (ix >> 1) * uvPixelStride;
+          if (yIdx >= yBytes.length ||
+              uvIdx >= uBytes.length ||
+              uvIdx >= vBytes.length) {
+            continue;
+          }
+          final y = yBytes[yIdx] & 0xFF;
+          final u = (uBytes[uvIdx] & 0xFF) - 128;
+          final v = (vBytes[uvIdx] & 0xFF) - 128;
+          r = (y + ((359 * v) >> 8)).clamp(0, 255);
+          g = (y - ((88 * u + 183 * v) >> 8)).clamp(0, 255);
+          b = (y + ((454 * u) >> 8)).clamp(0, 255);
+        } else {
+          final pixelIndex = iy * sourceRowStride + ix * sourcePixelStride;
+          if (pixelIndex + 2 >= sourceBytes.length) continue;
+          b = sourceBytes[pixelIndex] & 0xFF;
+          g = sourceBytes[pixelIndex + 1] & 0xFF;
+          r = sourceBytes[pixelIndex + 2] & 0xFF;
         }
-        final y = yBytes[yIdx] & 0xFF;
-        final u = (uBytes[uvIdx] & 0xFF) - 128;
-        final v = (vBytes[uvIdx] & 0xFF) - 128;
-        final r = (y + ((359 * v) >> 8)).clamp(0, 255);
-        final g = (y - ((88 * u + 183 * v) >> 8)).clamp(0, 255);
-        final b = (y + ((454 * u) >> 8)).clamp(0, 255);
 
         final int ox;
         final int oy;
@@ -3467,6 +4279,20 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       return lm;
     }
 
+    const sitProfileParts = ['shoulder', 'hip', 'knee', 'ankle', 'foot_index'];
+    String? sitProfileSide;
+    for (final side in const ['left', 'right']) {
+      if (sitProfileParts.every((part) => pt('${side}_$part', 0.55) != null)) {
+        sitProfileSide = side;
+        break;
+      }
+    }
+    final sitWristVisible = [
+      'left_wrist',
+      'right_wrist',
+    ].any((name) => pt(name, 0.55) != null);
+    final sitProfileVisible = sitProfileSide != null && sitWristVisible;
+
     double angle2d(
       Map<String, double> a,
       Map<String, double> b,
@@ -3488,15 +4314,26 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     if (landmarks.isEmpty) {
       return {
         'full_body_visible': false,
+        if (widget.spec.id == 'sit_and_reach')
+          'required_landmarks_visible': false,
         'positioning_passed': false,
         'angles': <String, dynamic>{},
         'visibility_checks': <String, bool>{},
-        'unreliable_landmarks': coreKeys,
+        'unreliable_landmarks': widget.spec.id == 'sit_and_reach'
+            ? [
+                for (final side in const ['left', 'right'])
+                  for (final part in sitProfileParts) '${side}_$part',
+                'left_wrist',
+                'right_wrist',
+              ]
+            : coreKeys,
         'posture_corrections': <Map<String, String>>[],
         'movement_status': 'no_athlete',
         'guidance': [
           ...issues,
-          'No athlete detected in frame. Ensure good lighting and step back so your body fits fully inside the frame.',
+          widget.spec.id == 'sit_and_reach'
+              ? 'No pose detected. Keep the phone at floor height in a side view and frame your shoulder, hip, knee, ankle, toe, and wrist.'
+              : 'No athlete detected in frame. Ensure good lighting and step back so your body fits fully inside the frame.',
         ],
       };
     }
@@ -3513,7 +4350,22 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         missing.add(name);
       }
     }
-    final unreliable = coreKeys.where((k) => pt(k) == null).toList();
+    var unreliable = coreKeys.where((k) => pt(k) == null).toList();
+    if (widget.spec.id == 'sit_and_reach') {
+      if (sitProfileSide != null) {
+        unreliable = sitProfileParts
+            .map((part) => '${sitProfileSide}_$part')
+            .where((name) => pt(name, 0.55) == null)
+            .toList();
+      } else {
+        unreliable = [
+          for (final side in const ['left', 'right'])
+            for (final part in sitProfileParts)
+              if (pt('${side}_$part', 0.55) == null) '${side}_$part',
+        ];
+      }
+      if (!sitWristVisible) unreliable.addAll(['left_wrist', 'right_wrist']);
+    }
     double bodyHeight = 0.0;
     if (visiblePts.isNotEmpty) {
       final ys = visiblePts.map((p) => p['y']!).toList();
@@ -3650,15 +4502,23 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
           }
         }
       case 'sit_and_reach':
-        testVisibilityPassed = hasSide(const [
-          'shoulder',
-          'hip',
-          'knee',
-          'ankle',
-          'wrist',
-        ]);
+        testVisibilityPassed = sitProfileVisible;
+        visChecks
+          ..clear()
+          ..addEntries(
+            (sitProfileSide == null
+                    ? [
+                        for (final side in const ['left', 'right'])
+                          ...sitProfileParts.map((part) => '${side}_$part'),
+                      ]
+                    : sitProfileParts.map((part) => '${sitProfileSide}_$part'))
+                .map((name) => MapEntry(name, pt(name, 0.55) != null)),
+          )
+          ..['wrist'] = sitWristVisible;
         if (!testVisibilityPassed) {
-          missingHint = 'Show your side profile from shoulders and straight legs to hands.';
+          missingHint = sitProfileSide == null
+              ? 'Place the phone at floor height in a true side view. Keep one full side visible from shoulder through hip, knee, ankle, and toe.'
+              : 'Keep at least one wrist clear in the side view while keeping both legs together.';
         }
       case 'ruler_drop':
         testVisibilityPassed = hasAny(const [
@@ -3758,9 +4618,23 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
           addCue('knee', 'warning', 'Keep your knees straight during reps.');
         }
       } else if (widget.spec.id == 'sit_and_reach') {
-        if (kneeDeg != null && kneeDeg < 160) {
+        final leftKneeDeg = angles['left_knee_deg'] as double?;
+        final rightKneeDeg = angles['right_knee_deg'] as double?;
+        if ((leftKneeDeg != null && leftKneeDeg < 160) ||
+            (rightKneeDeg != null && rightKneeDeg < 160)) {
           addCue('knee', 'error', 'Keep both knees fully straight.');
           posturePassed = false;
+        } else if (sitProfileSide != null) {
+          final shoulderY = pt('${sitProfileSide}_shoulder', 0.55)!['y']!;
+          final hipY = pt('${sitProfileSide}_hip', 0.55)!['y']!;
+          if (hipY <= shoulderY) {
+            addCue(
+              'position',
+              'error',
+              'Sit upright on the floor before starting.',
+            );
+            posturePassed = false;
+          }
         }
       } else if (widget.spec.id == 'ruler_drop') {
         if (trunkDeg != null && trunkDeg > 25) {
@@ -3781,6 +4655,8 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
 
     return {
       'full_body_visible': fullBodyVisible,
+      if (widget.spec.id == 'sit_and_reach')
+        'required_landmarks_visible': testVisibilityPassed,
       'positioning_passed': posturePassed,
       'angles': angles,
       'visibility_checks': visChecks,
@@ -3948,6 +4824,36 @@ class _StatusPill extends StatelessWidget {
 }
 
 /// Renders all 33 MediaPipe BlazePose landmarks and skeleton bones over the camera preview.
+class _RulerCalibrationMarker extends StatelessWidget {
+  const _RulerCalibrationMarker({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: Container(
+        width: 36,
+        height: 36,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: AppColors.electricBlue.withValues(alpha: 0.9),
+          border: Border.all(color: AppColors.white, width: 2),
+        ),
+        child: Text(
+          label,
+          style: const TextStyle(
+            color: AppColors.white,
+            fontSize: 11,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PoseSkeletonPainter extends CustomPainter {
   const _PoseSkeletonPainter({
     required this.landmarks,

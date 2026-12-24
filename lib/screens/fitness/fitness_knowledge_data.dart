@@ -108,12 +108,9 @@ class FitnessKnowledgeData {
       ],
       cameraDistance: 'About 2 m away',
       cameraAngle: 'Side view at bench height',
-      cameraPlacement:
-          'Place the phone to the side at bench height so your shoulder, elbow, and wrist stay visible.',
-      startingPosition:
-          'Lie flat on your back with feet firmly on the floor. Hold the bar straight above your chest.',
-      endingPosition:
-          'Lower the bar slowly to your chest, then press smoothly back up until arms are straight.',
+      cameraPlacement: 'Place the phone to the side at bench height so your shoulder, elbow, and wrist stay visible.',
+      startingPosition: 'Lie flat on your back with feet firmly on the floor. Hold the bar straight above your chest.',
+      endingPosition: 'Lower the bar slowly to your chest, then press smoothly back up until arms are straight.',
       steps: [
         'Do 5 to 10 easy warm-up reps and rest for 1 minute.',
         'Do 2 to 5 medium warm-up reps and rest for 2 minutes.',
@@ -136,18 +133,12 @@ class FitnessKnowledgeData {
       muscleGroup: 'Biceps',
       name: 'Biceps Curl',
       summary: 'Checks your front-arm pulling and lifting strength.',
-      equipment: [
-        'Dumbbells or a barbell with clips',
-        'Flat, non-slip floor',
-      ],
+      equipment: ['Dumbbells or a barbell with clips', 'Flat, non-slip floor'],
       cameraDistance: 'About 2 m away',
       cameraAngle: 'Side-front view at chest height',
-      cameraPlacement:
-          'Place the phone slightly to the side so your shoulder, elbow, wrist, and upper body are clear.',
-      startingPosition:
-          'Stand tall with feet hip-width apart and elbows tucked close to your sides.',
-      endingPosition:
-          'Curl the weight smoothly toward your shoulders without swinging your back.',
+      cameraPlacement: 'Place the phone slightly to the side so your shoulder, elbow, wrist, and upper body are clear.',
+      startingPosition: 'Stand tall with feet hip-width apart and elbows tucked close to your sides.',
+      endingPosition: 'Curl the weight smoothly toward your shoulders without swinging your back.',
       steps: [
         'Warm up with 5 to 10 light curls.',
         'Keep your elbows close to your ribs the whole time.',
@@ -176,10 +167,8 @@ class FitnessKnowledgeData {
       ],
       cameraDistance: 'About 2 m away',
       cameraAngle: 'Side view at chest height',
-      cameraPlacement:
-          'Place the phone to the side so your shoulder, elbow, wrist, and hips are visible.',
-      startingPosition:
-          'Stand tall facing the machine. Bend slightly forward and keep elbows tucked against your sides.',
+      cameraPlacement: 'Place the phone to the side so your shoulder, elbow, wrist, and hips are visible.',
+      startingPosition: 'Stand tall facing the machine. Bend slightly forward and keep elbows tucked against your sides.',
       endingPosition:
           'Push the handle straight down until your arms are fully extended.',
       steps: [
@@ -210,12 +199,9 @@ class FitnessKnowledgeData {
       ],
       cameraDistance: 'About 2.5–3 m away',
       cameraAngle: 'Side view at hip height',
-      cameraPlacement:
-          'Place the phone to the side so your head, back, hips, knees, and ankles stay in view.',
-      startingPosition:
-          'Stand upright with feet shoulder-width apart, toes slightly out, and back straight.',
-      endingPosition:
-          'Bend your knees and hips smoothly until thighs are near level, then stand tall again.',
+      cameraPlacement: 'Place the phone to the side so your head, back, hips, knees, and ankles stay in view.',
+      startingPosition: 'Stand upright with feet shoulder-width apart, toes slightly out, and back straight.',
+      endingPosition: 'Bend your knees and hips smoothly until thighs are near level, then stand tall again.',
       steps: [
         'Warm up with 5 to 10 easy squats and rest 1 minute.',
         'Keep your chest up, heels flat, and knees lined up with toes.',
@@ -244,12 +230,10 @@ class FitnessKnowledgeData {
       ],
       cameraDistance: 'About 2–2.5 m away',
       cameraAngle: 'Side view at knee height',
-      cameraPlacement:
-          'Place the phone to the side so your knees, ankles, and feet are clearly visible.',
+      cameraPlacement: 'Place the phone to the side so your knees, ankles, and feet are clearly visible.',
       startingPosition:
           'Stand tall with knees straight and weight balanced on both feet.',
-      endingPosition:
-          'Rise smoothly onto the balls of your feet, pause briefly, then lower with control.',
+      endingPosition: 'Rise smoothly onto the balls of your feet, pause briefly, then lower with control.',
       steps: [
         'Do 5 to 10 easy bodyweight raises to warm up your ankles.',
         'Keep your knees straight and body upright.',
@@ -278,12 +262,9 @@ class FitnessKnowledgeData {
       ],
       cameraDistance: 'About 2.5–3 m away',
       cameraAngle: 'Side view at hip height',
-      cameraPlacement:
-          'Place the phone to the side so your back line, hips, knees, and feet are visible.',
-      startingPosition:
-          'Stand with feet hip-width apart, bar close to shins, hips back, and back flat.',
-      endingPosition:
-          'Stand all the way up tall by straightening hips and knees together. Do not lean backward.',
+      cameraPlacement: 'Place the phone to the side so your back line, hips, knees, and feet are visible.',
+      startingPosition: 'Stand with feet hip-width apart, bar close to shins, hips back, and back flat.',
+      endingPosition: 'Stand all the way up tall by straightening hips and knees together. Do not lean backward.',
       steps: [
         'Warm up with light hip-hinges and 5 easy reps.',
         'Keep the bar close to your legs and your back flat.',
@@ -311,10 +292,9 @@ class FitnessKnowledgeData {
       shortName: 'Vertical Jump',
       unit: 'cm',
       icon: Icons.arrow_upward_rounded,
-      requiresCalibration: true,
+      requiresCalibration: false,
       summary: 'Measures how high you can jump straight up from standing.',
-      whyItMatters:
-          'Shows leg power and explosiveness needed for jumping, sprinting, and quick starts.',
+      whyItMatters: 'Shows leg power and explosiveness needed for jumping, sprinting, and quick starts.',
       equipment: [
         'Your phone on a stand or leaned against a steady object',
         'A flat, non-slip floor with plenty of ceiling height',
@@ -332,12 +312,10 @@ class FitnessKnowledgeData {
       ],
       cameraDistance: 'About 2.5–3.5 m away',
       cameraAngle: 'Upright, waist height, facing your full body',
-      cameraPlacement:
-          'Stand your phone upright about 2.5 to 3.5 m away so your whole body from head to both feet stays inside the screen.',
+      cameraPlacement: 'Stand your phone upright about 2.5 to 3.5 m away so your whole body from head to both feet stays inside the screen.',
       startingPosition:
           'Stand tall with both feet flat, legs straight, and look forward.',
-      endingPosition:
-          'Jump straight up as high as you can, land softly on both feet, and stand still.',
+      endingPosition: 'Jump straight up as high as you can, land softly on both feet, and stand still.',
       liveStartPrompt:
           'Stand still for one second, then jump straight up and land softly.',
       steps: [
@@ -353,13 +331,11 @@ class FitnessKnowledgeData {
         'Bend your knees softly when you land to protect your joints.',
         'Do not jump if you feel knee, ankle, or back pain.',
       ],
-      resultExplanation:
-          'This shows your estimated jump height based on how long both feet were in the air. Higher numbers mean more leg power.',
-      biomechanics:
-          'Countermovement jump height estimated from flight time: height_cm = (9.81 × t² / 8) × 100. Requires comparable takeoff/landing knee posture and continuous visibility of both ankles and feet.',
-      scoringMethod: 'Jump height in centimetres (cm) estimated from flight time.',
-      calibrationNote:
-          'Keep both feet inside the frame from takeoff through landing for an accurate reading.',
+      resultExplanation: 'This shows your estimated jump height based on how long both feet were in the air. Higher numbers mean more leg power.',
+      biomechanics: 'Countermovement jump height estimated from flight time: height_cm = (9.81 × t² / 8) × 100. Requires comparable takeoff/landing knee posture and continuous visibility of both ankles and feet.',
+      scoringMethod:
+          'Jump height in centimetres (cm) estimated from flight time.',
+      calibrationNote: 'Keep both feet inside the frame from takeoff through landing for an accurate reading.',
       references: [
         'NSCA Essentials of Strength Training & Conditioning (3rd Ed.), p. 256 (Fig. 12.1)',
         'Introduction to Sports Biomechanics (2nd Ed.), pp. 46, 124–129',
@@ -373,9 +349,9 @@ class FitnessKnowledgeData {
       unit: 'kg',
       icon: Icons.fitness_center_rounded,
       requiresCalibration: false,
-      summary: 'Estimates the heaviest weight you could lift once with good form.',
-      whyItMatters:
-          'Helps you pick safe, effective weights for strength training without risking a risky max attempt.',
+      summary:
+          'Estimates the heaviest weight you could lift once with good form.',
+      whyItMatters: 'Helps you pick safe, effective weights for strength training without risking a risky max attempt.',
       equipment: [
         'Weights and equipment for your chosen exercise',
         'A flat, non-slip floor or bench',
@@ -393,14 +369,10 @@ class FitnessKnowledgeData {
       ],
       cameraDistance: 'About 2–3 m away',
       cameraAngle: 'Side view showing the working joints',
-      cameraPlacement:
-          'Place your phone to the side so the camera can check your form during your set.',
-      startingPosition:
-          'Stand or lie in a balanced, comfortable starting posture with a straight back.',
-      endingPosition:
-          'Finish each rep smoothly with full control before entering your weight and reps.',
-      liveStartPrompt:
-          'Perform your clean reps with steady control, then enter your weight and reps.',
+      cameraPlacement: 'Place your phone to the side so the camera can check your form during your set.',
+      startingPosition: 'Stand or lie in a balanced, comfortable starting posture with a straight back.',
+      endingPosition: 'Finish each rep smoothly with full control before entering your weight and reps.',
+      liveStartPrompt: 'Perform your clean reps with steady control, then enter your weight and reps.',
       steps: [
         'Choose your exercise and warm up lightly.',
         'Place your phone to the side so your form is visible.',
@@ -414,13 +386,10 @@ class FitnessKnowledgeData {
         'Stop immediately if you feel sharp joint or muscle pain.',
         'Remember: the camera checks posture—it cannot measure weight.',
       ],
-      resultExplanation:
-          'This estimates the most weight you could safely lift once based on the weight and reps you entered.',
-      biomechanics:
-          'Estimated using the Epley formula: 1RM = Weight × (1 + Reps / 30). Most accurate for 1–10 clean repetitions.',
+      resultExplanation: 'This estimates the most weight you could safely lift once based on the weight and reps you entered.',
+      biomechanics: 'Estimated using the Epley formula: 1RM = Weight × (1 + Reps / 30). Most accurate for 1–10 clean repetitions.',
       scoringMethod: 'Estimated maximum lift in kilograms (kg).',
-      calibrationNote:
-          'Enter the actual weight lifted (kg) and clean repetitions performed.',
+      calibrationNote: 'Enter the actual weight lifted (kg) and clean repetitions performed.',
       references: [
         'NSCA Essentials of Strength Training & Conditioning (3rd Ed.), pp. 254, 396',
       ],
@@ -432,57 +401,51 @@ class FitnessKnowledgeData {
       shortName: 'Sit and Reach',
       unit: 'cm',
       icon: Icons.accessibility_new_rounded,
-      requiresCalibration: true,
-      summary: 'Checks how flexible your lower back and back of your thighs are.',
-      whyItMatters:
-          'Good flexibility helps you move smoothly, run faster, and lower the risk of tight-muscle strains.',
+      requiresCalibration: false,
+      summary:
+          'Checks how flexible your lower back and back of your thighs are.',
+      whyItMatters: 'Good flexibility helps you move smoothly, run faster, and lower the risk of tight-muscle strains.',
       equipment: [
-        'A floor measuring tape or Sit-and-Reach box',
-        'A soft mat or flat floor',
-        'A piece of tape marking the 38 cm heel line (if using floor tape)',
+        'A flat floor',
+        'A smartphone camera',
+        'An optional known-length ruler for reference calibration',
       ],
       preparation: [
         'Warm up gently for 3 to 5 minutes with light leg swings or walking.',
-        'Take off your shoes.',
+        'Remove shoes so the toe reference plane is clear.',
         'Do not bounce while stretching.',
       ],
       equipmentSetup: [
-        'Tape the measuring stick flat on the floor with a cross-line at 38 cm.',
-        'Place your phone on the floor to your side.',
-        'Make sure your legs, back, and hands fit clearly in the screen.',
+        'No ruler or box is required for the profile-height-adjusted 3D estimate.',
+        'For a stronger physical reference, optionally place a marked ruler flat on the floor along the reach direction.',
+        'If using a ruler, align its zero with the plane across your toe tips and keep it in the reach plane.',
+        'No Sit-and-Reach box or gym equipment is needed.',
       ],
-      cameraDistance: 'About 2 m away',
+      cameraDistance: 'Far enough away to show your shoulder, hip, straight legs, feet, and reaching wrists',
       cameraAngle: 'Side view at floor height',
-      cameraPlacement:
-          'Place your phone low and to the side so your straight legs, back, and reaching hands stay visible.',
-      startingPosition:
-          'Sit tall on the floor with legs straight, knees flat, and heels on the 38 cm line.',
-      endingPosition:
-          'Breathe out slowly and reach both hands forward side-by-side without bending your knees.',
-      liveStartPrompt:
-          'Sit tall, keep both knees straight, breathe out, and reach slowly forward.',
+      cameraPlacement: 'Place your phone low and directly to the side so your shoulders, hips, straight legs, feet, and wrists stay visible. Keep the phone fixed.',
+      startingPosition: 'Sit on the floor with both legs straight and together, knees straight, toes pointing up, and back upright.',
+      endingPosition: 'Reach slowly with both hands together as far forward as comfortable, then briefly hold.',
+      liveStartPrompt: 'Sit tall, keep both knees straight, point your toes up, and reach slowly with both hands together.',
       steps: [
-        'Sit barefoot with legs straight and heels at the 38 cm line.',
-        'Keep your knees flat on the floor.',
-        'Put one hand beside the other and breathe out.',
-        'Reach forward smoothly and hold for a moment.',
-        'Read your distance on the scale and enter it to save.',
+        'Sit on the floor with both legs straight and together.',
+        'Keep both knees straight and point your toes upwards.',
+        'Sit upright with your back straight.',
+        'Place both hands together.',
+        'Slowly reach forward as far as comfortably possible.',
+        'Briefly hold your maximum reach.',
+        'The camera tracks your wrists as a hand proxy; it does not track fingertips.',
       ],
       safetyPrecautions: [
         'Never bounce or jerk forward.',
         'Keep knees straight, but do not force painful pressure.',
         'Stop immediately if your lower back or hamstring feels sharp pain.',
       ],
-      resultExplanation:
-          'Shows how far you reached along the tape. On the standard scale, 38 cm lines up with your heels.',
-      biomechanics:
-          'Evaluates combined hamstring extensibility and lumbar-thoracic flexion relative to the NSCA 38 cm (15 in) heel-line reference.',
-      scoringMethod: 'Reach reading in centimetres (cm), where 38 cm equals the heel line.',
-      calibrationNote:
-          'Enter the reading from your measuring tape or Sit-and-Reach box.',
-      references: [
-        'NSCA Essentials of Strength Training & Conditioning (3rd Ed.), p. 267 (Fig. 12.10)',
-      ],
+      resultExplanation: 'Shows the maximum held wrist-proxy reach estimate from the plane across your toes. Profile-height scale estimates are low confidence and not physically validated; an optional known-length reference can improve scale.',
+      biomechanics: 'Tracks the maximum held wrist midpoint along the 3D hip-to-toe floor axis. The optional profile-height adjustment uses MediaPipe world landmarks; the fallback ruler uses a known length in the movement plane.',
+      scoringMethod: 'Maximum held wrist midpoint reach projected onto the horizontal hip-to-toe axis, in estimated or reference-calibrated centimetres.',
+      calibrationNote: 'A saved athlete profile height enables an automatic low-confidence 3D estimate. Use the optional ruler reference to improve scale; no accuracy claim is made until validated against physical distances.',
+      references: [],
     ),
     FitnessTestSpec(
       id: 'ruler_drop',
@@ -493,8 +456,7 @@ class FitnessKnowledgeData {
       icon: Icons.bolt_rounded,
       requiresCalibration: true,
       summary: 'Checks how quickly your hand reacts when you see a ruler drop.',
-      whyItMatters:
-          'Fast reactions help you start quickly, catch faster, and respond to unexpected moves in sport.',
+      whyItMatters: 'Fast reactions help you start quickly, catch faster, and respond to unexpected moves in sport.',
       equipment: [
         'A 30 cm or 50 cm plastic or wooden ruler',
         'A partner to drop the ruler unpredictably',
@@ -512,14 +474,11 @@ class FitnessKnowledgeData {
       ],
       cameraDistance: 'About 0.8–1.2 m away',
       cameraAngle: 'Close side view facing your hand',
-      cameraPlacement:
-          'Place your phone close to the side so your catching hand and the full falling ruler stay inside the frame.',
-      startingPosition:
-          'Forearm rested steady, fingers open beside the 0 cm end without touching the ruler.',
+      cameraPlacement: 'Place your phone close to the side so your catching hand and the full falling ruler stay inside the frame.',
+      startingPosition: 'Forearm rested steady, fingers open beside the 0 cm end without touching the ruler.',
       endingPosition:
           'Pinch the ruler as fast as you can the moment it starts to drop.',
-      liveStartPrompt:
-          'Keep your hand steady beside zero. Catch the ruler as soon as it drops.',
+      liveStartPrompt: 'Keep your hand steady beside zero. Catch the ruler as soon as it drops.',
       steps: [
         'Place your thumb and finger just beside the 0 cm mark.',
         'Keep your eyes focused on the bottom of the ruler.',
@@ -531,13 +490,10 @@ class FitnessKnowledgeData {
         'Use a lightweight ruler without sharp edges.',
         'Keep the area under the ruler clear.',
       ],
-      resultExplanation:
-          'Shows your estimated reaction time in milliseconds (ms). Lower numbers mean faster reactions.',
-      biomechanics:
-          'Calculated via free-fall kinematics t = √(2d / g) or frame-to-frame OpenCV motion timing between release and catch.',
+      resultExplanation: 'Shows your estimated reaction time in milliseconds (ms). Lower numbers mean faster reactions.',
+      biomechanics: 'Calculated via free-fall kinematics t = √(2d / g) or frame-to-frame OpenCV motion timing between release and catch.',
       scoringMethod: 'Reaction time in milliseconds (ms). Lower is faster.',
-      calibrationNote:
-          'Use a plain background for automatic video timing, or enter the exact cm mark where your fingers caught the ruler.',
+      calibrationNote: 'Use a plain background for automatic video timing, or enter the exact cm mark where your fingers caught the ruler.',
       references: [
         'Standard Ruler Drop reaction-time protocol (free-fall kinematics)',
         'Introduction to Sports Biomechanics (2nd Ed.), p. 129',
@@ -552,8 +508,7 @@ class FitnessKnowledgeData {
       icon: Icons.balance_rounded,
       requiresCalibration: true,
       summary: 'Checks your balance and control while standing on one leg.',
-      whyItMatters:
-          'Strong single-leg balance helps protect your knees and ankles and improves agility.',
+      whyItMatters: 'Strong single-leg balance helps protect your knees and ankles and improves agility.',
       equipment: [
         '3 strips of floor tape laid out in a Y shape',
         'A measuring tape to measure reach distance and leg length',
@@ -571,14 +526,10 @@ class FitnessKnowledgeData {
       ],
       cameraDistance: 'About 2–3 m away',
       cameraAngle: 'Front-diagonal view showing legs and floor',
-      cameraPlacement:
-          'Place your phone ahead and slightly to the side so both hips, knees, and ankles stay visible.',
-      startingPosition:
-          'Stand steady on one foot at the center of the Y with hands on your hips.',
-      endingPosition:
-          'Lightly tap forward, back-left, and back-right without losing balance, then return to center.',
-      liveStartPrompt:
-          'Balance steady on one leg, keep your hips level, and reach in all three directions.',
+      cameraPlacement: 'Place your phone ahead and slightly to the side so both hips, knees, and ankles stay visible.',
+      startingPosition: 'Stand steady on one foot at the center of the Y with hands on your hips.',
+      endingPosition: 'Lightly tap forward, back-left, and back-right without losing balance, then return to center.',
+      liveStartPrompt: 'Balance steady on one leg, keep your hips level, and reach in all three directions.',
       steps: [
         'Balance on one foot at the center with hands on your hips.',
         'Keep your standing heel flat on the floor.',
@@ -591,11 +542,10 @@ class FitnessKnowledgeData {
         'Do not put your weight on your reaching foot.',
         'Stop if you feel dizzy or feel ankle, knee, or hip pain.',
       ],
-      resultExplanation:
-          'Shows your combined reach compared to your leg length (% LL). Higher scores show stronger balance and control.',
-      biomechanics:
-          'Composite Score (% LL) = ((Anterior + Posteromedial + Posterolateral) ÷ (3 × Limb Length)) × 100. Live BlazePose monitors pelvic tilt and knee alignment.',
-      scoringMethod: 'Composite balance score as a percentage of leg length (% LL).',
+      resultExplanation: 'Shows your combined reach compared to your leg length (% LL). Higher scores show stronger balance and control.',
+      biomechanics: 'Composite Score (% LL) = ((Anterior + Posteromedial + Posterolateral) ÷ (3 × Limb Length)) × 100. Live BlazePose monitors pelvic tilt and knee alignment.',
+      scoringMethod:
+          'Composite balance score as a percentage of leg length (% LL).',
       calibrationNote:
           'Enter your three measured reach distances (cm) and leg length (cm).',
       references: [
@@ -612,8 +562,7 @@ class FitnessKnowledgeData {
       icon: Icons.sports_baseball_outlined,
       requiresCalibration: false,
       summary: 'Checks your hand-eye coordination using a ball and a wall.',
-      whyItMatters:
-          'Builds quick eyes, smooth hands, and better timing for catching and ball sports.',
+      whyItMatters: 'Builds quick eyes, smooth hands, and better timing for catching and ball sports.',
       equipment: [
         'A tennis ball or soft ball that stands out against the wall',
         'A flat, clear wall',
@@ -630,14 +579,10 @@ class FitnessKnowledgeData {
       ],
       cameraDistance: 'About 2–2.5 m away',
       cameraAngle: 'Side view showing hands and wall space',
-      cameraPlacement:
-          'Place your phone off to the side so both of your hands stay visible inside the screen.',
-      startingPosition:
-          'Stand behind the 2 m line facing the wall with the ball in one hand.',
-      endingPosition:
-          'Throw underarm with one hand and catch with the other hand for 30 seconds.',
-      liveStartPrompt:
-          'Start throwing underarm and catching with opposite hands for 30 seconds.',
+      cameraPlacement: 'Place your phone off to the side so both of your hands stay visible inside the screen.',
+      startingPosition: 'Stand behind the 2 m line facing the wall with the ball in one hand.',
+      endingPosition: 'Throw underarm with one hand and catch with the other hand for 30 seconds.',
+      liveStartPrompt: 'Start throwing underarm and catching with opposite hands for 30 seconds.',
       steps: [
         'Stand behind the 2 m line facing the wall.',
         'Wait for the 3, 2, 1, Go countdown.',
@@ -650,16 +595,12 @@ class FitnessKnowledgeData {
         'Stay behind the 2 m line on a non-slip floor.',
         'Stop if your shoulder or wrist feels sore.',
       ],
-      resultExplanation:
-          'Shows how many clean alternating catches you made in 30 seconds. Higher numbers mean stronger hand-eye timing.',
-      biomechanics:
-          'Assesses visuomotor timing and alternating bilateral upper-limb coordination over a 30-second standardized window.',
+      resultExplanation: 'Shows how many clean alternating catches you made in 30 seconds. Higher numbers mean stronger hand-eye timing.',
+      biomechanics: 'Assesses visuomotor timing and alternating bilateral upper-limb coordination over a 30-second standardized window.',
       scoringMethod: 'Total clean alternating catches in 30 seconds.',
       calibrationNote:
           'Keep both hands visible and count only clean opposite-hand catches.',
-      references: [
-        'Standard Alternate-Hand Wall Toss protocol',
-      ],
+      references: ['Standard Alternate-Hand Wall Toss protocol'],
     ),
   ];
 

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -331,8 +333,7 @@ class FitnessService {
     final data = Map<String, dynamic>.from(response['data'] as Map);
     if (data['detector'] is! String || data['positioning_passed'] is! bool) {
       throw const ApiException(
-        message:
-            'The positioning endpoint response is missing detector or positioning status.',
+        message: 'The positioning endpoint response is missing detector or positioning status.',
         kind: ApiFailureKind.invalidResponse,
       );
     }
@@ -393,10 +394,11 @@ class FitnessService {
     required List<int> videoBytes,
     required String fileName,
     required String contentType,
+    Map<String, String> fields = const {},
   }) async {
     final response = await _api.postMultipart(
       path,
-      fields: const {},
+      fields: fields,
       fileBytes: videoBytes,
       fileField: 'video',
       fileName: fileName,
@@ -411,6 +413,71 @@ class FitnessService {
     }
     return Map<String, dynamic>.from(data);
   }
+
+  Future<Map<String, dynamic>> analyzeSitAndReachPoseSequence({
+    required List<Map<String, dynamic>> observations,
+    double? rulerZeroX,
+    double? rulerMarkX,
+    double? rulerSpanCm,
+    Map<String, Map<String, double>> calibrationAnchors = const {},
+    double? profileHeightCm,
+    required bool mirrorX,
+    String detector = 'mediapipe_android_blazepose',
+  }) async {
+    final scaleFields = <String, Object?>{
+      'ruler_zero_x': rulerZeroX,
+      'ruler_mark_x': rulerMarkX,
+      'ruler_span_cm': rulerSpanCm,
+      'profile_height_cm': profileHeightCm,
+    }..removeWhere((key, value) => value == null);
+    if (calibrationAnchors.isNotEmpty) {
+      scaleFields['calibration_anchors'] = calibrationAnchors;
+    }
+    final response = await _api.postJson(
+      '/api/fitness-assessment/analyze-sit-and-reach',
+      requestTimeout: const Duration(seconds: 30),
+      body: {
+        'detector': detector,
+        'observations': observations,
+        ...scaleFields,
+        'mirror_x': mirrorX,
+      },
+    );
+    final data = response['data'];
+    if (response['success'] != true || data is! Map) {
+      throw const ApiException(
+        message: 'The backend did not return a valid Sit and Reach result.',
+      );
+    }
+    return Map<String, dynamic>.from(data);
+  }
+
+  Future<Map<String, dynamic>> analyzeSitAndReachVideo({
+    required List<int> videoBytes,
+    required String fileName,
+    required String contentType,
+    double? rulerZeroX,
+    double? rulerMarkX,
+    double? rulerSpanCm,
+    Map<String, Map<String, double>> calibrationAnchors = const {},
+    double? profileHeightCm,
+    required bool mirrorX,
+  }) => _postAssessmentVideo(
+    '/api/fitness-assessment/analyze-video/sit-and-reach',
+    videoBytes: videoBytes,
+    fileName: fileName,
+    contentType: contentType,
+    fields: {
+      if (rulerZeroX != null) 'ruler_zero_x': rulerZeroX.toString(),
+      if (rulerMarkX != null) 'ruler_mark_x': rulerMarkX.toString(),
+      if (rulerSpanCm != null) 'ruler_span_cm': rulerSpanCm.toString(),
+      if (calibrationAnchors.isNotEmpty)
+        'calibration_anchors': jsonEncode(calibrationAnchors),
+      if (profileHeightCm != null)
+        'profile_height_cm': profileHeightCm.toString(),
+      'mirror_x': mirrorX.toString(),
+    },
+  );
 
   Future<Map<String, dynamic>> analyzeVerticalJumpVideo({
     required List<int> videoBytes,
