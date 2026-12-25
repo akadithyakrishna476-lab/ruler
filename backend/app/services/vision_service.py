@@ -8,6 +8,7 @@ Honesty policy:
 
 import base64
 import logging
+import math
 import os
 import tempfile
 import threading
@@ -758,9 +759,159 @@ def analyze_ruler_drop_frames(
     }
 
 
+def analyze_ruler_drop_frame(
+    image_bytes: bytes,
+    ruler_length_cm: float = 30.0,
+) -> dict[str, Any]:
+    if not CV2_AVAILABLE:
+        raise ValueError("OpenCV is unavailable; ruler frame analysis cannot run.")
+    if not image_bytes:
+        raise ValueError("The captured camera frame is empty.")
+    frame = cv2.imdecode(
+        np.frombuffer(image_bytes, dtype=np.uint8),
+        cv2.IMREAD_COLOR,
+    )
+    if frame is None:
+        raise ValueError("The captured camera frame could not be decoded.")
+
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    gray = cv2.GaussianBlur(gray, (5, 5), 0)
+    sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    mean_brightness = float(np.mean(gray))
+    if sharpness < 3.0:
+        return {
+            "detected": False,
+            "reason": "Image blurry. Adjust camera focus.",
+        }
+    if mean_brightness < 35.0 or mean_brightness > 225.0:
+        return {
+            "detected": False,
+            "reason": "Improve lighting or reposition the ruler.",
+        }
+    edges = cv2.Canny(gray, 45, 150)
+    edges_soft = cv2.Canny(gray, 20, 90)
+    combined_edges = cv2.bitwise_or(edges, edges_soft)
+    lines = cv2.HoughLinesP(
+        combined_edges,
+        1,
+        float(np.pi / 180),
+        threshold=max(18, int(min(frame.shape[:2]) * 0.055)),
+        minLineLength=max(35, int(min(frame.shape[:2]) * 0.16)),
+        maxLineGap=24,
+    )
+    candidates: list[tuple[int, int, int, int]] = []
+    if lines is not None:
+        for line in lines[:, 0]:
+            x1, y1, x2, y2 = map(int, line)
+            dx = abs(x2 - x1)
+            dy = abs(y2 - y1)
+            if dy >= dx * 1.35 and dy >= min(frame.shape[:2]) * 0.14:
+                candidates.append((x1, y1, x2, y2))
+    if not candidates:
+        contours, _ = cv2.findContours(
+            edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE
+        )
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            if h >= min(frame.shape[:2]) * 0.14 and h >= w * 1.8:
+                candidates.append((x + w // 2, y, x + w // 2, y + h))
+    if not candidates:
+        return {
+            "detected": False,
+            "reason": "Looking for ruler...",
+        }
+
+    longest = max(candidates, key=lambda line: abs(line[3] - line[1]))
+    x1, y1, x2, y2 = longest
+    ruler_pixels = abs(y2 - y1)
+    edge_density = float(np.count_nonzero(edges[max(0, min(y1, y2)):min(frame.shape[0], max(y1, y2))]))
+    if ruler_pixels < min(frame.shape[:2]) * 0.10:
+        return {
+            "detected": False,
+            "reason": "Ruler is too small or partially visible.",
+        }
+    ruler_crop = edges[
+        max(0, min(y1, y2)):
+        min(frame.shape[0], max(y1, y2)),
+        max(0, min(x1, x2) - 35):
+        min(frame.shape[1], max(x1, x2) + 35),
+    ]
+    horizontal_projection = np.count_nonzero(ruler_crop, axis=1)
+    marking_bands = int(np.count_nonzero(horizontal_projection > max(1, ruler_crop.shape[1] * 0.08)))
+    markings_readable = marking_bands >= 3
+    if edge_density < ruler_pixels * 0.005:
+        return {
+            "detected": False,
+            "reason": "Ruler markings are not readable.",
+        }
+    angle = abs(float(math.degrees(math.atan2(y2 - y1, x2 - x1))))
+    vertical_angle = 90.0 - min(abs(angle - 90.0), abs(angle + 90.0))
+    if abs(angle - 90.0) > 18 and abs(angle + 90.0) > 18:
+        return {
+            "detected": False,
+            "reason": "Adjust camera until the ruler is approximately vertical.",
+        }
+    ruler_x = int((x1 + x2) / 2)
+    ruler_y_start = min(y1, y2)
+    ruler_y_end = max(y1, y2)
+    ruler_crop = gray[
+        max(0, ruler_y_start - 8):
+        min(frame.shape[0], ruler_y_end + 8),
+        max(0, ruler_x - 55):
+        min(frame.shape[1], ruler_x + 55),
+    ]
+    scale_positions: list[int] = []
+    if ruler_crop.size:
+        crop_edges = cv2.Canny(ruler_crop, 35, 120)
+        projection = np.count_nonzero(crop_edges, axis=1)
+        threshold = max(2, int(ruler_crop.shape[1] * 0.08))
+        active = projection >= threshold
+        runs: list[tuple[int, int]] = []
+        run_start: Optional[int] = None
+        for i, value in enumerate(active):
+            if value and run_start is None:
+                run_start = i
+            if run_start is not None and (not value or i == len(active) - 1):
+                run_end = i if value else i - 1
+                if run_end - run_start >= 1:
+                    runs.append((run_start, run_end))
+                run_start = None
+        for run_start, run_end in runs:
+            position = ruler_y_start - 8 + (run_start + run_end) // 2
+            if ruler_y_start <= position <= ruler_y_end:
+                scale_positions.append(int(position))
+        scale_positions = sorted(set(scale_positions))
+        filtered_positions: list[int] = []
+        for position in scale_positions:
+            if not filtered_positions or position - filtered_positions[-1] >= max(3, int(ruler_pixels * 0.006)):
+                filtered_positions.append(position)
+        scale_positions = filtered_positions
+    return {
+        "detected": True,
+        "ruler_length_cm": ruler_length_cm,
+        "ruler_pixel_length": ruler_pixels,
+        "ruler_x1": x1,
+        "ruler_y1": y1,
+        "ruler_x2": x2,
+        "ruler_y2": y2,
+        "frame_width": frame.shape[1],
+        "frame_height": frame.shape[0],
+        "scale_mark_positions_px": scale_positions,
+        "scale_mark_count": len(scale_positions),
+        "vertical_angle_deviation_deg": round(abs(angle - 90.0), 1),
+        "readable_markings": markings_readable,
+        "sharpness": round(sharpness, 1),
+        "mean_brightness": round(mean_brightness, 1),
+        "reason": "Ruler detected."
+        if markings_readable
+        else "Ruler detected, but measurement markings are unclear.",
+    }
+
+
 def analyze_ruler_drop_video(
     video_bytes: bytes,
     motion_threshold: float = 0.015,
+    ruler_length_cm: float = 30.0,
 ) -> dict[str, Any]:
     """Extracts video frames and detects ruler drop release & catch timestamps via OpenCV."""
     if not CV2_AVAILABLE:
@@ -801,12 +952,108 @@ def analyze_ruler_drop_video(
         if not res.get("detected"):
             return res
 
+        # Estimate physical falling distance from vertical ruler translation.
+        # This is intentionally conservative: without a clearly measurable
+        # ruler in the reference frames, no result is fabricated.
+        gray_frames = [cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) for frame in frames]
+        ref_gray = gray_frames[0]
+        edges = cv2.Canny(ref_gray, 50, 150)
+        lines = cv2.HoughLinesP(
+            edges, 1, float(np.pi / 180), threshold=35,
+            minLineLength=max(40, int(min(ref_gray.shape) * 0.25)),
+            maxLineGap=12,
+        )
+        vertical_segments: list[tuple[int, int, int]] = []
+        if lines is not None:
+            for line in lines[:, 0]:
+                x1, y1, x2, y2 = map(int, line)
+                dx = abs(x2 - x1)
+                dy = abs(y2 - y1)
+                if dy >= dx * 2 and dy >= ref_gray.shape[0] * 0.25:
+                    vertical_segments.append((x1, y1, y2))
+        if not vertical_segments:
+            return {
+                "detected": False,
+                "reason": "A vertical ruler could not be measured reliably. Reposition and retry.",
+            }
+        candidates = sorted(
+            vertical_segments,
+            key=lambda seg: abs(seg[2] - seg[1]),
+            reverse=True,
+        )
+        ruler_x, ruler_y1, ruler_y2 = candidates[0]
+        ruler_pixel_length = abs(ruler_y2 - ruler_y1)
+        if ruler_pixel_length < ref_gray.shape[0] * 0.2:
+            return {
+                "detected": False,
+                "reason": "The ruler scale is too small or obscured in the camera view.",
+            }
+
+        rel_i = int(res["release_frame"])
+        cat_i = int(res["catch_frame"])
+        initial_y = (ruler_y1 + ruler_y2) / 2.0
+        catch_frame = gray_frames[min(cat_i, len(gray_frames) - 1)]
+        template_half_width = max(3, int(ref_gray.shape[1] * 0.012))
+        template_x1 = max(0, ruler_x - template_half_width)
+        template_x2 = min(ref_gray.shape[1], ruler_x + template_half_width)
+        # The 1D edge profile is more stable than a 2D ruler texture template.
+        ref_profile = edges[
+            max(0, int(min(ruler_y1, ruler_y2))):
+            min(edges.shape[0], int(max(ruler_y1, ruler_y2))),
+            template_x1:template_x2,
+        ].sum(axis=1)
+        catch_edges = cv2.Canny(catch_frame, 50, 150)
+        catch_profile = catch_edges[
+            0:
+            catch_edges.shape[0],
+            template_x1:template_x2,
+        ].sum(axis=1)
+        if not ref_profile.size or not catch_profile.size:
+            return {
+                "detected": False,
+                "reason": "Ruler edge tracking failed.",
+            }
+        kernel = ref_profile.reshape(-1, 1).astype(np.float32)
+        search = catch_profile.reshape(-1, 1).astype(np.float32)
+        if kernel.size < 8 or search.size < kernel.size:
+            return {
+                "detected": False,
+                "reason": "Ruler movement could not be measured reliably.",
+            }
+        try:
+            match = cv2.matchTemplate(search, kernel, cv2.TM_CCOEFF_NORMED)
+            _, _, _, max_loc = cv2.minMaxLoc(match)
+            catch_y = max_loc[1] + len(kernel) / 2.0
+        except cv2.error:
+            return {
+                "detected": False,
+                "reason": "Ruler movement could not be measured reliably.",
+            }
+        pixel_distance = abs(catch_y - initial_y)
+        if pixel_distance < ruler_pixel_length * 0.03:
+            return {
+                "detected": False,
+                "reason": "No reliable ruler catch displacement was detected.",
+            }
+        distance_m = min(
+            1.0,
+            pixel_distance / ruler_pixel_length * (ruler_length_cm / 100.0),
+        )
+        reaction_time_ms = round(
+            math.sqrt((2.0 * distance_m) / 9.81) * 1000.0, 1
+        )
+        res["detected_falling_distance_m"] = round(distance_m, 4)
+        res["detected_falling_distance_cm"] = round(distance_m * 100.0, 1)
+        res["ruler_length_cm"] = ruler_length_cm
+        res["ruler_pixel_length"] = ruler_pixel_length
+        res["reaction_time_ms"] = reaction_time_ms
+        res["calculation"] = "sqrt(2 * detected_distance_m / 9.81)"
+
         rel_i = int(res["release_frame"])
         cat_i = int(res["catch_frame"])
         if 0 <= rel_i < len(timestamps_ms) and 0 <= cat_i < len(timestamps_ms):
             dt_ms = round(timestamps_ms[cat_i] - timestamps_ms[rel_i], 1)
             if 60.0 <= dt_ms <= 1200.0:
-                res["reaction_time_ms"] = dt_ms
                 res["release_timestamp_ms"] = round(timestamps_ms[rel_i], 1)
                 res["catch_timestamp_ms"] = round(timestamps_ms[cat_i], 1)
             else:

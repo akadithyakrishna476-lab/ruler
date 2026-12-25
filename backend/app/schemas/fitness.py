@@ -13,7 +13,6 @@ FitnessCategory = Literal[
     "Speed",
     "Endurance",
     "Power",
-    "Coordination & Agility",
 ]
 
 AssessmentTestId = Literal[

@@ -515,12 +515,39 @@ class FitnessService {
     required List<int> videoBytes,
     required String fileName,
     required String contentType,
+    required double rulerLengthCm,
   }) => _postAssessmentVideo(
     '/api/fitness-assessment/analyze-video/ruler-drop',
     videoBytes: videoBytes,
     fileName: fileName,
     contentType: contentType,
+    fields: {'ruler_length_cm': rulerLengthCm.toString()},
   );
+
+  Future<Map<String, dynamic>> analyzeRulerDropFrame({
+    required List<int> imageBytes,
+    required String fileName,
+    required double rulerLengthCm,
+  }) async {
+    final response = await _api.postMultipart(
+      '/api/fitness-assessment/analyze-frame/ruler-drop',
+      fields: {'ruler_length_cm': rulerLengthCm.toString()},
+      fileBytes: imageBytes,
+      fileField: 'image',
+      fileName: fileName,
+      contentType: fileName.toLowerCase().endsWith('.png')
+          ? 'image/png'
+          : 'image/jpeg',
+      requestTimeout: const Duration(seconds: 30),
+    );
+    final data = response['data'];
+    if (response['success'] != true || data is! Map) {
+      throw const ApiException(
+        message: 'The backend did not return a valid ruler frame result.',
+      );
+    }
+    return Map<String, dynamic>.from(data);
+  }
 
   Future<Map<String, dynamic>> analyzeYBalanceVideo({
     required List<int> videoBytes,

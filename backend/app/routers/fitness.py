@@ -35,6 +35,7 @@ from app.services.fitness_knowledge import get_catalog, get_exercise_by_id
 from app.services.vision_service import (
     BLAZEPOSE_CONNECTIONS,
     analyze_pose_video,
+    analyze_ruler_drop_frame,
     analyze_ruler_drop_frames,
     analyze_ruler_drop_video,
     check_frame_quality,
@@ -477,11 +478,19 @@ async def analyze_sit_and_reach_video(
 @router.post("/analyze-video/ruler-drop")
 async def analyze_ruler_drop_video_endpoint(
     video: UploadFile = File(...),
+    ruler_length_cm: Optional[float] = Form(None, gt=0, le=100),
 ):
     """Detects ruler release & catch timing via OpenCV motion analysis."""
+    if ruler_length_cm is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A confirmed ruler length is required for camera calibration.",
+        )
     video_bytes = await _read_validated_video_bytes(video)
     try:
-        result = await run_in_threadpool(analyze_ruler_drop_video, video_bytes)
+        result = await run_in_threadpool(
+            analyze_ruler_drop_video, video_bytes, ruler_length_cm=ruler_length_cm
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -507,8 +516,46 @@ async def analyze_ruler_drop_video_endpoint(
             "feedback": build_feedback(
                 "ruler_drop", result["reaction_time_ms"], "ms"
             ),
-        },
+        }
     }
+
+
+@router.post("/analyze-frame/ruler-drop")
+async def analyze_ruler_drop_frame_endpoint(
+    image: UploadFile = File(...),
+    ruler_length_cm: Optional[float] = Form(None, gt=0, le=100),
+):
+    if ruler_length_cm is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A confirmed ruler length is required for camera calibration.",
+        )
+    if image.content_type not in ("image/jpeg", "image/png", "application/octet-stream"):
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Upload a JPEG or PNG camera frame.",
+        )
+    image_bytes = await image.read(MAX_ASSESSMENT_VIDEO_BYTES + 1)
+    if len(image_bytes) > MAX_ASSESSMENT_VIDEO_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Assessment image must be 50 MB or smaller.",
+        )
+    try:
+        result = await run_in_threadpool(
+            analyze_ruler_drop_frame, image_bytes, ruler_length_cm=ruler_length_cm
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    if not result.get("detected"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=result.get("reason", "Ruler was not detected."),
+        )
+    return {"success": True, "data": result}
 
 
 @router.post("/analyze-video/y-balance")

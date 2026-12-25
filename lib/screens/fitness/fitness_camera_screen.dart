@@ -2346,6 +2346,7 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
               videoBytes: bytes,
               fileName: recording.name,
               contentType: recording.mimeType ?? 'video/mp4',
+              rulerLengthCm: 30,
             );
             resultValue = (apiRes['result_value'] as num).toDouble();
             unit = (apiRes['unit'] as String?) ?? 'ms';

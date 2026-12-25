@@ -8,6 +8,7 @@ import 'fitness_completion_tracker.dart';
 import 'fitness_completion_widgets.dart';
 import 'fitness_history_screen.dart';
 import 'fitness_knowledge_data.dart';
+import 'ruler_drop_screen.dart';
 
 /// Guided, one-step-at-a-time athlete-friendly setup & instruction flow
 /// for all five AthletiQ Fitness Assessments.
@@ -87,6 +88,20 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
   }
 
   Future<void> _startAssessment({FitnessAssessmentRecord? previousRecord}) async {
+    if (widget.spec.id == 'ruler_drop') {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => RulerDropScreen(
+            uid: widget.uid,
+            spec: widget.spec,
+            fitnessService: widget.fitnessService,
+          ),
+        ),
+      );
+      _refreshRecords();
+      return;
+    }
+
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => FitnessCameraScreen(
@@ -197,7 +212,7 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
                         ),
                         const SizedBox(height: 14),
                       ],
-                      _buildStepContent(spec, exercise, tracker),
+                      _buildStepContent(spec, exercise),
                     ],
                   ),
                 ),
@@ -278,12 +293,11 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
   Widget _buildStepContent(
     FitnessTestSpec spec,
     StrengthExerciseSpec? exercise,
-    FitnessCompletionTracker tracker,
   ) {
     final isOneRm = spec.id == 'one_rm';
     switch (_currentStep) {
       case 0:
-        return _buildAboutStep(spec, exercise, isOneRm, tracker);
+        return _buildAboutStep(spec, exercise, isOneRm);
       case 1:
         return _buildSetupStep(spec, exercise, isOneRm);
       case 2:
@@ -299,7 +313,6 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
     FitnessTestSpec spec,
     StrengthExerciseSpec? exercise,
     bool isOneRm,
-    FitnessCompletionTracker tracker,
   ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -375,25 +388,14 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
           const SizedBox(height: 14),
           _StepCard(
             icon: Icons.fitness_center_rounded,
-            eyebrow:
-                'CHOOSE ONE EXERCISE · ${tracker.completedExerciseCount}/${tracker.totalExerciseCount} COMPLETED',
+            eyebrow: 'CHOOSE ONE EXERCISE',
             title: 'Which lift are you testing?',
             child: Wrap(
               spacing: 8,
               runSpacing: 8,
               children: FitnessKnowledgeData.strengthExercises.map((ex) {
                 final selected = exercise?.id == ex.id;
-                final done = tracker.isExerciseCompleted(ex.id);
                 return ChoiceChip(
-                  avatar: Icon(
-                    done
-                        ? Icons.check_circle_rounded
-                        : Icons.radio_button_unchecked_rounded,
-                    size: 16,
-                    color: done
-                        ? (selected ? AppColors.white : AppColors.completedGreen)
-                        : (selected ? AppColors.white : AppColors.hintWhite),
-                  ),
                   label: Text('${ex.muscleGroup} · ${ex.name}'),
                   selected: selected,
                   onSelected: (_) => setState(() => _selectedExercise = ex),
@@ -407,8 +409,6 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
                   side: BorderSide(
                     color: selected
                         ? AppColors.electricBlue
-                        : done
-                        ? AppColors.completedGreen.withValues(alpha: 0.55)
                         : AppColors.inputBorder,
                   ),
                 );
