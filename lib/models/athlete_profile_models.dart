@@ -167,7 +167,10 @@ class FitnessAssessmentRecord {
     this.secondaryMetrics,
     this.feedback,
     this.assessmentSource,
+    this.status,
+    this.isDraft = false,
     this.assessedAt,
+    this.updatedAt,
   });
 
   final String id;
@@ -182,7 +185,35 @@ class FitnessAssessmentRecord {
   final Map<String, dynamic>? secondaryMetrics;
   final List<String>? feedback;
   final String? assessmentSource;
+  final String? status;
+  final bool isDraft;
   final DateTime? assessedAt;
+  final DateTime? updatedAt;
+
+  /// Returns true only when this record represents a saved, non-draft
+  /// completed assessment.
+  bool get isCompleted {
+    if (isDraft) return false;
+    final normalized = status?.trim().toLowerCase();
+    if (normalized == null || normalized.isEmpty) return true;
+    return normalized == 'completed';
+  }
+
+  /// Human-friendly numeric formatting matching the assessment result screen.
+  String get formattedResult => resultValue.toStringAsFixed(1);
+
+  /// Formatted timestamp (`dd/MM/yyyy • HH:mm`) when available.
+  String? get formattedAssessedAt {
+    final dt = assessedAt ?? updatedAt;
+    if (dt == null) return null;
+    final local = dt.toLocal();
+    final d = local.day.toString().padLeft(2, '0');
+    final m = local.month.toString().padLeft(2, '0');
+    final y = local.year;
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$d/$m/$y • $hh:$mm';
+  }
 
   Map<String, dynamic> toJson() => {
     'category': category,
@@ -197,18 +228,20 @@ class FitnessAssessmentRecord {
     if (feedback != null) 'feedback': feedback,
     if (assessmentSource != null && assessmentSource!.trim().isNotEmpty)
       'assessment_source': assessmentSource!.trim(),
+    if (status != null && status!.trim().isNotEmpty) 'status': status!.trim(),
+    'is_draft': isDraft,
   };
 
+  static DateTime? _parseDateTime(dynamic raw) {
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    if (raw is String) return DateTime.tryParse(raw);
+    return null;
+  }
+
   factory FitnessAssessmentRecord.fromJson(Map<String, dynamic> json) {
-    final rawAssessed = json['assessed_at'];
-    DateTime? parsedAssessed;
-    if (rawAssessed is Timestamp) {
-      parsedAssessed = rawAssessed.toDate();
-    } else if (rawAssessed is DateTime) {
-      parsedAssessed = rawAssessed;
-    } else if (rawAssessed is String) {
-      parsedAssessed = DateTime.tryParse(rawAssessed);
-    }
+    final parsedAssessed = _parseDateTime(json['assessed_at']);
+    final parsedUpdated = _parseDateTime(json['updated_at']);
 
     final rawFeedback = json['feedback'];
     final parsedFeedback = rawFeedback is Iterable
@@ -233,7 +266,10 @@ class FitnessAssessmentRecord {
       secondaryMetrics: parsedMetrics,
       feedback: parsedFeedback,
       assessmentSource: json['assessment_source'] as String?,
+      status: json['status'] as String?,
+      isDraft: json['is_draft'] == true,
       assessedAt: parsedAssessed,
+      updatedAt: parsedUpdated,
     );
   }
 }

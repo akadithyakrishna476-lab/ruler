@@ -9,7 +9,6 @@ FitnessCategory = Literal[
     "Flexibility",
     "Reaction Time",
     "Balance",
-    "Coordination",
     # Legacy categories preserved for backward compatibility.
     "Speed",
     "Endurance",
@@ -23,7 +22,6 @@ AssessmentTestId = Literal[
     "sit_and_reach",
     "ruler_drop",
     "y_balance",
-    "wall_toss",
 ]
 
 
@@ -126,4 +124,3 @@ class AnalyzeSessionRequest(BaseModel):
     limb_length_cm: Optional[float] = Field(default=None, gt=0, le=200)
     duration_seconds: float = Field(default=30.0, gt=0, le=300)
     frames_base64: Optional[list[str]] = Field(default=None, max_length=120)
-    manual_catches: Optional[int] = Field(default=None, ge=0, le=500)

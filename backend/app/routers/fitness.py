@@ -37,7 +37,6 @@ from app.services.vision_service import (
     analyze_pose_video,
     analyze_ruler_drop_frames,
     analyze_ruler_drop_video,
-    analyze_wall_toss_frames,
     check_frame_quality,
     decode_base64_image,
     detect_blazepose_landmarks,
@@ -114,7 +113,7 @@ def _serialize_doc(doc_id: str, data: dict) -> dict:
 
 @router.get("/catalog")
 def get_assessment_catalog():
-    """Returns the PDF-grounded catalog of 6 assessments and 6 1RM exercises."""
+    """Returns the PDF-grounded catalog of 5 assessments and 6 1RM exercises."""
     return {"success": True, "data": get_catalog()}
 
 
@@ -762,52 +761,6 @@ def analyze_assessment_session(payload: AnalyzeSessionRequest):
                     "details": res,
                     "feedback": build_feedback(
                         payload.test_id, res["composite_score_pct"], "% LL"
-                    ),
-                },
-            }
-
-        if payload.test_id == "wall_toss":
-            if payload.frames_base64:
-                decoded = [
-                    img
-                    for b64 in payload.frames_base64
-                    if (img := decode_base64_image(b64)) is not None
-                ]
-                cv_res = analyze_wall_toss_frames(decoded, payload.duration_seconds)
-                if not cv_res.get("detected"):
-                    raise ValueError(cv_res.get("reason", "Ball motion not detected."))
-                return {
-                    "success": True,
-                    "data": {
-                        "test_id": payload.test_id,
-                        "result_value": cv_res["catches"],
-                        "unit": "catches",
-                        "calibrated": True,
-                        "details": cv_res,
-                        "feedback": build_feedback(
-                            payload.test_id, float(cv_res["catches"]), "catches"
-                        ),
-                    },
-                }
-
-            if payload.manual_catches is None:
-                raise ValueError(
-                    "Provide camera frames for OpenCV tracking or enter counted catches."
-                )
-            return {
-                "success": True,
-                "data": {
-                    "test_id": payload.test_id,
-                    "result_value": payload.manual_catches,
-                    "unit": "catches",
-                    "calibrated": True,
-                    "details": {
-                        "catches": payload.manual_catches,
-                        "duration_seconds": payload.duration_seconds,
-                        "method": "manual_verified_count",
-                    },
-                    "feedback": build_feedback(
-                        payload.test_id, float(payload.manual_catches), "catches"
                     ),
                 },
             }

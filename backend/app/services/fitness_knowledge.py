@@ -406,43 +406,6 @@ ASSESSMENTS_CATALOG: list[dict[str, Any]] = [
             "Introduction to Sports Biomechanics (2nd Ed.), pp. 124–129 (camera calibration & perspective)",
         ],
     },
-    {
-        "id": "wall_toss",
-        "category": "Coordination",
-        "name": "Alternate-Hand Wall Toss Test",
-        "short_name": "Wall Toss",
-        "unit": "catches",
-        "requires_calibration": False,
-        "calibration_label": "Visible ball color contrast against plain wall (no cm scale required)",
-        "summary": "Evaluates hand-eye coordination and upper-limb timing by counting alternating throws and catches against a wall in 30 seconds.",
-        "equipment": [
-            "Tennis ball (or high-contrast soft ball for reliable OpenCV tracking)",
-            "Smooth, flat unobstructed wall",
-            "Floor line taped 2 m from the wall",
-            "Timer (30 seconds standard duration)",
-        ],
-        "camera_placement": "Place camera diagonally to the side so the wall impact zone, ball flight path, athlete torso, and both hands are clearly visible against a plain background.",
-        "starting_position": "Stand behind the 2 m floor line facing the wall, holding the ball in the dominant hand with both hands ready.",
-        "ending_position": "Complete continuous alternating underarm throws and opposite-hand catches until the 30-second timer ends.",
-        "steps": [
-            "Mark a clear throwing line 2 m from a flat, plain wall.",
-            "Verify athlete, both hands, and ball are clearly visible in the live camera frame.",
-            "Throw underarm with one hand and catch with the opposite hand.",
-            "Immediately throw back with the catching hand and catch with the first hand.",
-            "Count only clean alternating catches completed within 30 seconds.",
-        ],
-        "safety_precautions": [
-            "Use a tennis ball or soft ball away from fragile fixtures, glass, or bystanders.",
-            "Ensure stable, non-slip footing behind the 2 m line.",
-            "Stop if shoulder or wrist discomfort arises.",
-        ],
-        "biomechanics": "Tests rapid visuomotor perception, spatial trajectory estimation, and alternating bilateral upper-limb coordination. OpenCV color/motion tracking follows the ball trajectory and detects directional hand transitions independently of BlazePose.",
-        "scoring_method": "Total clean alternating catches within 30 seconds.",
-        "calibration_requirement": "No spatial cm calibration needed. Good lighting and color contrast between the ball and wall improve automated OpenCV ball tracking.",
-        "source_references": [
-            "Standard Alternate-Hand Wall Toss protocol (supplemented alongside hand–eye coordination references in Therapeutic Exercise / Solberg)",
-        ],
-    },
 ]
 
 

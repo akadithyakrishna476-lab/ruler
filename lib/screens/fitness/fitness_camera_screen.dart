@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart'
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../../models/athlete_profile_models.dart';
 import '../../services/anthropometric_service.dart';
 import '../../services/api_service.dart';
 import '../../services/fitness_service.dart';
@@ -23,18 +24,22 @@ import 'vertical_jump_landing_detector.dart';
 enum _DetectionPhase { searching, positioning, stabilizing, verified }
 
 /// Live camera positioning verification, progress tracking, and verified
-/// calculation screen for all 6 AthletiQ fitness assessments.
+/// calculation screen for all 5 AthletiQ fitness assessments.
 class FitnessCameraScreen extends StatefulWidget {
   const FitnessCameraScreen({
     super.key,
     required this.uid,
     required this.spec,
     this.exercise,
+    this.previousRecord,
+    this.returnPopCount = 3,
   });
 
   final String uid;
   final FitnessTestSpec spec;
   final StrengthExerciseSpec? exercise;
+  final FitnessAssessmentRecord? previousRecord;
+  final int returnPopCount;
 
   @override
   State<FitnessCameraScreen> createState() => _FitnessCameraScreenState();
@@ -140,9 +145,6 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
   bool _assessmentStartInProgress = false;
   bool _isAnalyzing = false;
   bool _captureInterrupted = false;
-  Timer? _countdownTimer;
-  int _remainingSeconds = 30;
-  int _wallTossCount = 0;
 
   // Real calibrated / verified test inputs (never hardcoded dummy values)
   final _inputA = TextEditingController();
@@ -310,7 +312,6 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _countdownTimer?.cancel();
     _positioningCountdownTimer?.cancel();
     _handsFreeAutoStart.cancel();
     _poseSequenceClock.stop();
@@ -1149,8 +1150,6 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         return 'Place phone close from the side showing your catching hand and the ruler.';
       case 'y_balance':
         return 'Place phone at a front-diagonal view showing your legs and floor Y-grid.';
-      case 'wall_toss':
-        return 'Place phone to the side showing both hands and the wall 2 m away.';
       default:
         return widget.spec.cameraPlacement;
     }
@@ -2063,54 +2062,10 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
     if (_voiceGuidanceEnabled && startPrompt.isNotEmpty) {
       unawaited(_service.speakGuidance(startPrompt, flush: false));
     }
-    if (widget.spec.id == 'wall_toss') {
-      _startWallTossTimer();
-    }
-  }
-
-  void _startWallTossTimer() {
-    _countdownTimer?.cancel();
-    setState(() {
-      _remainingSeconds = 30;
-      _wallTossCount = 0;
-    });
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      if (_remainingSeconds <= 1) {
-        timer.cancel();
-        setState(() {
-          _remainingSeconds = 0;
-          _stableCue = 'Assessment completed! Tap below to see your result.';
-          _stableCueSeverity = 'ok';
-        });
-        _speakCue('Time is up. Assessment completed.', force: true);
-      } else {
-        final next = _remainingSeconds - 1;
-        setState(() => _remainingSeconds = next);
-        if (next == 15) {
-          _speakCue('Halfway! Keep going.', force: true);
-        } else if (next == 5) {
-          _speakCue('Five seconds left.', force: true);
-        }
-      }
-    });
   }
 
   Future<void> _submitAndAnalyze() async {
     if (_isAnalyzing) return;
-    if (widget.spec.id == 'wall_toss' && _remainingSeconds > 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Complete the full 30-second attempt before calculating.',
-          ),
-        ),
-      );
-      return;
-    }
     final controller = _cameraController;
     final isRecordingVideo =
         controller != null && controller.value.isRecordingVideo;
@@ -2132,8 +2087,7 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         widget.spec.id == 'sit_and_reach' &&
         !_sitReachRulerCalibrationIsReady &&
         _sitReachProfileHeightCm != null;
-    if (widget.spec.id != 'wall_toss' &&
-        !isAiVerticalJump &&
+    if (!isAiVerticalJump &&
         !isAiRulerDrop &&
         !canUseSitReachProfileEstimate &&
         !(_formKey.currentState?.validate() ?? false)) {
@@ -2550,39 +2504,6 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
             ];
           }
 
-        case 'wall_toss':
-          try {
-            final apiRes = await _service.analyzeSessionRemote({
-              'test_id': 'wall_toss',
-              'manual_catches': _wallTossCount,
-              'duration_seconds': 30,
-            });
-            resultValue = (apiRes['result_value'] as num).toDouble();
-            feedback = ((apiRes['feedback'] as Iterable?) ?? const [])
-                .map((e) => e.toString())
-                .toList();
-          } on ApiException catch (error) {
-            if (error.statusCode != null) rethrow;
-            resultValue = _wallTossCount.toDouble();
-            source = 'Manual Catch Count (Backend Offline)';
-            feedback = [
-              'Recorded $_wallTossCount manually counted alternating catches in 30 seconds.',
-              'The backend was offline; catches were not AI-tracked.',
-            ];
-          }
-          unit = 'catches';
-          measurementMethod = 'manual_supervised_catch_count';
-          metrics = {
-            'duration_seconds': 30,
-            'alternating_catches': _wallTossCount,
-          };
-          if (feedback.isEmpty) {
-            feedback = [
-              'Recorded $_wallTossCount alternating catches in 30 seconds.',
-              'Use the same 2 m line and ball type for progress tracking.',
-            ];
-          }
-
         default:
           throw const FormatException('Unsupported test type.');
       }
@@ -2627,6 +2548,8 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
             assessmentSource: source,
             feedback: feedback,
             secondaryMetrics: metrics,
+            previousRecord: widget.previousRecord,
+            returnPopCount: widget.returnPopCount,
             onRetry: widget.spec.id == 'sit_and_reach'
                 ? () {
                     _resetAfterFailedAttempt();
@@ -3922,78 +3845,6 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
       );
     }
 
-    if (widget.spec.id == 'wall_toss') {
-      return Container(
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: AppColors.cardNavy,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: AppColors.electricBlue),
-        ),
-        child: Column(
-          children: [
-            Text(
-              'Time Remaining: $_remainingSeconds s',
-              style: const TextStyle(
-                color: AppColors.electricBlueBright,
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              '$_wallTossCount',
-              style: const TextStyle(
-                color: AppColors.white,
-                fontSize: 52,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const Text(
-              'Manually Counted Alternating Catches',
-              style: TextStyle(color: AppColors.mutedWhite),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Ball trajectory and catches are not AI-tracked in this attempt.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: AppColors.mutedWhite, fontSize: 12),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: _wallTossCount > 0 && _remainingSeconds > 0
-                      ? () => setState(() => _wallTossCount--)
-                      : null,
-                  icon: const Icon(Icons.remove_rounded),
-                  label: const Text('Undo'),
-                ),
-                const SizedBox(width: 12),
-                ElevatedButton.icon(
-                  onPressed: _remainingSeconds > 0
-                      ? () => setState(() => _wallTossCount++)
-                      : null,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.electricBlue,
-                    foregroundColor: AppColors.white,
-                  ),
-                  icon: const Icon(Icons.add_rounded),
-                  label: const Text('Count Catch'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            TextButton(
-              onPressed: _startWallTossTimer,
-              child: const Text('Restart 30s Timer'),
-            ),
-          ],
-        ),
-      );
-    }
-
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -4542,13 +4393,6 @@ class _FitnessCameraScreenState extends State<FitnessCameraScreen>
         if (!testVisibilityPassed) {
           missingHint =
               'Step back so both hips, knees, and ankles stay visible.';
-        }
-      case 'wall_toss':
-        testVisibilityPassed =
-            pt('left_wrist', 0.55) != null && pt('right_wrist', 0.55) != null;
-        if (!testVisibilityPassed) {
-          missingHint =
-              'Step back so both hands stay clearly inside the frame.';
         }
     }
 

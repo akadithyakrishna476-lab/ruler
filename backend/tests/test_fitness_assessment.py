@@ -254,7 +254,6 @@ class TestFitnessCatalogAndAlgorithms(unittest.TestCase):
                 "sit_and_reach",
                 "ruler_drop",
                 "y_balance",
-                "wall_toss",
             ],
         )
         ex_ids = [e["id"] for e in catalog["strength_exercises"]]
@@ -693,10 +692,6 @@ class TestFitnessCatalogAndAlgorithms(unittest.TestCase):
         self.assertFalse(low_confidence["positioning_passed"])
         self.assertFalse(low_confidence["required_landmarks_visible"])
 
-        # Wall toss passes when both wrists are visible.
-        wt = evaluate_posture_for_test("wall_toss", standing_landmarks)
-        self.assertTrue(wt["positioning_passed"])
-
         # Feedback sanity.
         fb = build_feedback("one_rm", 80.0, "kg", exercise_id="squat")
         self.assertTrue(any("Squat" in line for line in fb))
@@ -1061,15 +1056,6 @@ class TestFitnessCatalogAndAlgorithms(unittest.TestCase):
                 },
                 100.0,
                 "% LL",
-            ),
-            (
-                {
-                    "test_id": "wall_toss",
-                    "manual_catches": 24,
-                    "duration_seconds": 30.0,
-                },
-                24,
-                "catches",
             ),
         ]
         for payload, expected_value, expected_unit in cases:

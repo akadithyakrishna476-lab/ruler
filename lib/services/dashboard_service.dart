@@ -97,20 +97,33 @@ class DashboardService {
       debugPrintStack(stackTrace: stackTrace);
     }
 
-    final categories = fitnessDocs
-        .where((d) => d.data()['is_draft'] != true)
+    const validCategories = <String>{
+      'Explosive Power',
+      'Strength',
+      'Flexibility',
+      'Reaction Time',
+      'Balance',
+    };
+    final completedDocs = fitnessDocs.where((d) {
+      final data = d.data();
+      if (data['is_draft'] == true) return false;
+      final status = (data['status'] as String?)?.trim().toLowerCase();
+      return status == null || status.isEmpty || status == 'completed';
+    });
+    final categories = completedDocs
         .map((d) => d.data()['category'] as String?)
         .whereType<String>()
         .map((category) => category.trim())
-        .where((category) => category.isNotEmpty)
+        .where(validCategories.contains)
         .toSet();
-    final fitnessPct = fitnessDocs.isEmpty
+    final fitnessPct = categories.isEmpty
         ? 0
-        : categories.isEmpty
-        ? 20
-        : categories.length >= 6
+        : categories.length >= validCategories.length
         ? 100
-        : ((categories.length / 6) * 100).round().clamp(1, 99);
+        : ((categories.length / validCategories.length) * 100).round().clamp(
+            1,
+            99,
+          );
 
     Map<String, dynamic>? performanceData;
     var perfPct = 0;

@@ -91,13 +91,14 @@ class FitnessService {
       );
     }
 
+    final cleanNotes = record.notes?.trim();
     final payload = <String, dynamic>{
       'uid': uid,
       'category': record.category,
       'test_name': record.testName,
       'result_value': record.resultValue,
       'unit': record.unit,
-      'notes': record.notes,
+      'notes': (cleanNotes == null || cleanNotes.isEmpty) ? null : cleanNotes,
       if (record.exerciseId != null && record.exerciseId!.trim().isNotEmpty)
         'exercise_id': record.exerciseId!.trim(),
       if (record.calibrationUsed != null)
@@ -146,7 +147,14 @@ class FitnessService {
         )
         .toList();
 
-    if (records.isNotEmpty) return records;
+    if (records.isNotEmpty) {
+      records.sort((a, b) {
+        final at = a.assessedAt ?? a.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final bt = b.assessedAt ?? b.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+        return bt.compareTo(at);
+      });
+      return records;
+    }
 
     // Backward-compatible read-only lookup for legacy root assessments.
     try {
@@ -154,16 +162,29 @@ class FitnessService {
           .collection('fitness_assessments')
           .where('uid', isEqualTo: currentUid)
           .get();
-      return legacy.docs
+      final legacyRecords = legacy.docs
           .map(
             (doc) =>
                 FitnessAssessmentRecord.fromJson({'id': doc.id, ...doc.data()}),
           )
           .toList();
+      legacyRecords.sort((a, b) {
+        final at = a.assessedAt ?? a.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final bt = b.assessedAt ?? b.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+        return bt.compareTo(at);
+      });
+      return legacyRecords;
     } catch (error) {
       debugPrint('Legacy fitness_assessments read skipped: $error');
       return const [];
     }
+  }
+
+  Future<List<FitnessAssessmentRecord>> getCompletedAssessments(
+    String uid,
+  ) async {
+    final all = await getAssessments(uid);
+    return all.where((r) => r.isCompleted).toList();
   }
 
   Future<List<FitnessAssessmentRecord>> getAssessmentHistory(

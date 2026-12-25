@@ -90,7 +90,7 @@ class FitnessTestSpec {
   final String resultExplanation;
 }
 
-/// Athlete-friendly guides for all six AthletiQ Fitness Assessments.
+/// Athlete-friendly guides for all five AthletiQ Fitness Assessments.
 /// Technical/scientific references are stored separately in `biomechanics` and `references`.
 class FitnessKnowledgeData {
   FitnessKnowledgeData._();
@@ -552,55 +552,6 @@ class FitnessKnowledgeData {
         'Standard Y-Balance / Star Excursion protocol',
         'Introduction to Sports Biomechanics (2nd Ed.), pp. 124–129',
       ],
-    ),
-    FitnessTestSpec(
-      id: 'wall_toss',
-      category: 'Coordination',
-      name: 'Alternate-Hand Wall Toss Test',
-      shortName: 'Wall Toss',
-      unit: 'catches',
-      icon: Icons.sports_baseball_outlined,
-      requiresCalibration: false,
-      summary: 'Checks your hand-eye coordination using a ball and a wall.',
-      whyItMatters: 'Builds quick eyes, smooth hands, and better timing for catching and ball sports.',
-      equipment: [
-        'A tennis ball or soft ball that stands out against the wall',
-        'A flat, clear wall',
-        'A floor line taped 2 m from the wall',
-      ],
-      preparation: [
-        'Clear breakable items away from the wall.',
-        'Measure and mark a standing line 2 m from the wall.',
-        'Take a few practice throws and catches first.',
-      ],
-      equipmentSetup: [
-        'Place your phone to the side so both your hands and the wall area are visible.',
-        'Stand just behind the 2 m line facing the wall.',
-      ],
-      cameraDistance: 'About 2–2.5 m away',
-      cameraAngle: 'Side view showing hands and wall space',
-      cameraPlacement: 'Place your phone off to the side so both of your hands stay visible inside the screen.',
-      startingPosition: 'Stand behind the 2 m line facing the wall with the ball in one hand.',
-      endingPosition: 'Throw underarm with one hand and catch with the other hand for 30 seconds.',
-      liveStartPrompt: 'Start throwing underarm and catching with opposite hands for 30 seconds.',
-      steps: [
-        'Stand behind the 2 m line facing the wall.',
-        'Wait for the 3, 2, 1, Go countdown.',
-        'Throw underarm with one hand and catch with the opposite hand.',
-        'Throw right back with the catching hand and keep alternating.',
-        'Count only clean catches until the 30-second timer ends.',
-      ],
-      safetyPrecautions: [
-        'Use a soft ball or tennis ball away from windows and fragile items.',
-        'Stay behind the 2 m line on a non-slip floor.',
-        'Stop if your shoulder or wrist feels sore.',
-      ],
-      resultExplanation: 'Shows how many clean alternating catches you made in 30 seconds. Higher numbers mean stronger hand-eye timing.',
-      biomechanics: 'Assesses visuomotor timing and alternating bilateral upper-limb coordination over a 30-second standardized window.',
-      scoringMethod: 'Total clean alternating catches in 30 seconds.',
-      calibrationNote:
-          'Keep both hands visible and count only clean opposite-hand catches.',
-      references: ['Standard Alternate-Hand Wall Toss protocol'],
     ),
   ];
 

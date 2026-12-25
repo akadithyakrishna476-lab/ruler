@@ -20,5 +20,7 @@ class AppColors {
   static const Color hintWhite = Color(0xFF7D8EAE);
 
   static const Color inputBorder = Color(0xFF23396B);
+  static const Color completedGreen = Color(0xFF22C55E);
+  static const Color completedGreenDark = Color(0xFF16A34A);
   static const Color errorRed = Color(0xFFFF5C77);
 }

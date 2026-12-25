@@ -275,7 +275,7 @@ class _AthleteOnboardingScreenState extends State<AthleteOnboardingScreen> {
                       _PillarCard(
                         number: 'PROFILE 02',
                         title: 'FITNESS ASSESSMENT PROFILE',
-                        description: 'Strength, speed, endurance, flexibility, and coordination & agility evaluations.',
+                        description: 'Explosive power, strength, flexibility, reaction time, and balance evaluations.',
                         icon: Icons.fitness_center_rounded,
                         percentage: _completion.fitnessPercentage,
                         status: _completion.fitnessStatus,

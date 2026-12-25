@@ -1,20 +1,31 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../models/athlete_profile_models.dart';
+import '../../services/fitness_service.dart';
 import '../../theme/app_colors.dart';
 import 'fitness_camera_screen.dart';
+import 'fitness_completion_tracker.dart';
+import 'fitness_completion_widgets.dart';
+import 'fitness_history_screen.dart';
 import 'fitness_knowledge_data.dart';
 
 /// Guided, one-step-at-a-time athlete-friendly setup & instruction flow
-/// for all six AthletiQ Fitness Assessments.
+/// for all five AthletiQ Fitness Assessments.
 class FitnessInstructionsScreen extends StatefulWidget {
   const FitnessInstructionsScreen({
     super.key,
     required this.uid,
     required this.spec,
+    this.initialExercise,
+    this.initialRecords = const [],
+    this.fitnessService,
   });
 
   final String uid;
   final FitnessTestSpec spec;
+  final StrengthExerciseSpec? initialExercise;
+  final List<FitnessAssessmentRecord> initialRecords;
+  final FitnessService? fitnessService;
 
   @override
   State<FitnessInstructionsScreen> createState() =>
@@ -31,6 +42,10 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
     'Go',
   ];
 
+  late final FitnessService _service = widget.fitnessService ?? FitnessService();
+  late List<FitnessAssessmentRecord> _records = List<FitnessAssessmentRecord>.from(
+    widget.initialRecords,
+  );
   int _currentStep = 0;
   StrengthExerciseSpec? _selectedExercise;
   bool _showEndPose = false;
@@ -40,7 +55,20 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
   void initState() {
     super.initState();
     if (widget.spec.id == 'one_rm') {
-      _selectedExercise = FitnessKnowledgeData.strengthExercises.first;
+      _selectedExercise =
+          widget.initialExercise ?? FitnessKnowledgeData.strengthExercises.first;
+    }
+    _refreshRecords();
+  }
+
+  Future<void> _refreshRecords() async {
+    try {
+      final latest = await _service.getAssessments(widget.uid);
+      if (mounted) {
+        setState(() => _records = latest);
+      }
+    } catch (error) {
+      debugPrint('Unable to refresh assessment status: $error');
     }
   }
 
@@ -58,16 +86,32 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
     }
   }
 
-  void _startAssessment() {
-    Navigator.of(context).push(
+  Future<void> _startAssessment({FitnessAssessmentRecord? previousRecord}) async {
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => FitnessCameraScreen(
           uid: widget.uid,
           spec: widget.spec,
           exercise: _selectedExercise,
+          previousRecord: previousRecord,
+          returnPopCount: 3,
         ),
       ),
     );
+    _refreshRecords();
+  }
+
+  Future<void> _openHistory(String? docId) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => FitnessHistoryScreen(
+          uid: widget.uid,
+          initialDocId: docId,
+          fitnessService: widget.fitnessService,
+        ),
+      ),
+    );
+    _refreshRecords();
   }
 
   @override
@@ -75,6 +119,12 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
     final spec = widget.spec;
     final exercise = _selectedExercise;
     final isLastStep = _currentStep == _totalSteps - 1;
+    final tracker = FitnessCompletionTracker(_records);
+    final activeRecord = tracker.latestForTest(spec, exercise: exercise);
+    final isActiveCompleted = activeRecord != null;
+    final activeTitle = exercise != null
+        ? '1RM – ${exercise.name}'
+        : spec.shortName;
 
     return Scaffold(
       backgroundColor: AppColors.darkNavy,
@@ -83,6 +133,14 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
         foregroundColor: AppColors.white,
         elevation: 0,
         title: Text(spec.shortName),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 14),
+            child: Center(
+              child: AssessmentStatusBadge(isCompleted: isActiveCompleted),
+            ),
+          ),
+        ],
       ),
       body: Container(
         decoration: const BoxDecoration(
@@ -118,10 +176,29 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
                   ),
                   child: ListView(
                     key: ValueKey<String>(
-                      'step-$_currentStep-${exercise?.id ?? ''}',
+                      'step-$_currentStep-${exercise?.id ?? ''}-${activeRecord?.id ?? 'none'}',
                     ),
                     padding: const EdgeInsets.all(20),
-                    children: [_buildStepContent(spec, exercise)],
+                    children: [
+                      if (activeRecord != null) ...[
+                        PreviousResultCard(
+                          title: activeTitle,
+                          record: activeRecord,
+                          onRetest: () =>
+                              _startAssessment(previousRecord: activeRecord),
+                          onViewHistory: () => _openHistory(
+                            activeRecord.id.isNotEmpty
+                                ? activeRecord.id
+                                : FitnessCompletionTracker.documentIdFor(
+                                    spec.category,
+                                    exerciseId: exercise?.id,
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                      ],
+                      _buildStepContent(spec, exercise, tracker),
+                    ],
                   ),
                 ),
               ),
@@ -175,7 +252,11 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
                             size: 20,
                           ),
                           label: Text(
-                            isLastStep ? 'Open Camera Guide' : 'Next Step',
+                            isLastStep
+                                ? (isActiveCompleted
+                                      ? 'Retest with Camera'
+                                      : 'Open Camera Guide')
+                                : 'Next Step',
                             style: const TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w700,
@@ -197,11 +278,12 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
   Widget _buildStepContent(
     FitnessTestSpec spec,
     StrengthExerciseSpec? exercise,
+    FitnessCompletionTracker tracker,
   ) {
     final isOneRm = spec.id == 'one_rm';
     switch (_currentStep) {
       case 0:
-        return _buildAboutStep(spec, exercise, isOneRm);
+        return _buildAboutStep(spec, exercise, isOneRm, tracker);
       case 1:
         return _buildSetupStep(spec, exercise, isOneRm);
       case 2:
@@ -217,6 +299,7 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
     FitnessTestSpec spec,
     StrengthExerciseSpec? exercise,
     bool isOneRm,
+    FitnessCompletionTracker tracker,
   ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -292,14 +375,25 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
           const SizedBox(height: 14),
           _StepCard(
             icon: Icons.fitness_center_rounded,
-            eyebrow: 'CHOOSE ONE EXERCISE',
+            eyebrow:
+                'CHOOSE ONE EXERCISE · ${tracker.completedExerciseCount}/${tracker.totalExerciseCount} COMPLETED',
             title: 'Which lift are you testing?',
             child: Wrap(
               spacing: 8,
               runSpacing: 8,
               children: FitnessKnowledgeData.strengthExercises.map((ex) {
                 final selected = exercise?.id == ex.id;
+                final done = tracker.isExerciseCompleted(ex.id);
                 return ChoiceChip(
+                  avatar: Icon(
+                    done
+                        ? Icons.check_circle_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    size: 16,
+                    color: done
+                        ? (selected ? AppColors.white : AppColors.completedGreen)
+                        : (selected ? AppColors.white : AppColors.hintWhite),
+                  ),
                   label: Text('${ex.muscleGroup} · ${ex.name}'),
                   selected: selected,
                   onSelected: (_) => setState(() => _selectedExercise = ex),
@@ -313,6 +407,8 @@ class _FitnessInstructionsScreenState extends State<FitnessInstructionsScreen> {
                   side: BorderSide(
                     color: selected
                         ? AppColors.electricBlue
+                        : done
+                        ? AppColors.completedGreen.withValues(alpha: 0.55)
                         : AppColors.inputBorder,
                   ),
                 );

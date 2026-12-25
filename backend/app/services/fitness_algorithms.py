@@ -1553,16 +1553,6 @@ def evaluate_posture_for_test(
                 "Sit or stand upright so your reaction arm stays steady.",
             )
 
-    elif test_id == "wall_toss":
-        l_wrist = _pt(landmarks, "left_wrist")
-        r_wrist = _pt(landmarks, "right_wrist")
-        if l_wrist is None and r_wrist is None:
-            passed = False
-            guidance.append("Ensure both hands and the ball are visible in the frame.")
-        elif l_wrist is None or r_wrist is None:
-            passed = False
-            guidance.append("Step back slightly so BOTH hands stay inside the camera view.")
-
     if passed and not guidance:
         add_correction("posture", "ok", "Starting position verified. You are ready to begin.")
 
@@ -1722,10 +1712,5 @@ def build_feedback(
         feedback.append(f"Y-Balance composite score: {result_value:.1f}{unit}.")
         feedback.append(
             "Compare left vs. right stance scores during training to monitor dynamic balance symmetry and pelvic control."
-        )
-    elif test_id == "wall_toss":
-        feedback.append(f"Recorded alternating catches: {int(round(result_value))} {unit}.")
-        feedback.append(
-            "Use the same wall distance (2 m), ball type, and 30 s duration on future sessions."
         )
     return feedback

@@ -21,6 +21,9 @@ class FitnessResultScreen extends StatefulWidget {
     required this.feedback,
     this.secondaryMetrics,
     this.onRetry,
+    this.previousRecord,
+    this.returnPopCount = 3,
+    this.fitnessService,
   });
 
   final String uid;
@@ -33,13 +36,16 @@ class FitnessResultScreen extends StatefulWidget {
   final List<String> feedback;
   final Map<String, dynamic>? secondaryMetrics;
   final VoidCallback? onRetry;
+  final FitnessAssessmentRecord? previousRecord;
+  final int returnPopCount;
+  final FitnessService? fitnessService;
 
   @override
   State<FitnessResultScreen> createState() => _FitnessResultScreenState();
 }
 
 class _FitnessResultScreenState extends State<FitnessResultScreen> {
-  final FitnessService _service = FitnessService();
+  late final FitnessService _service = widget.fitnessService ?? FitnessService();
   final TextEditingController _notesCtrl = TextEditingController();
   bool _isSaving = false;
   bool _showDetails = false;
@@ -75,16 +81,23 @@ class _FitnessResultScreenState extends State<FitnessResultScreen> {
         ),
       );
       if (!mounted) return;
+      final isRetest = widget.previousRecord != null;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
-          const SnackBar(
-            content: Text('Result saved to your profile.'),
-            backgroundColor: Color(0xFF16A34A),
+          SnackBar(
+            content: Text(
+              isRetest
+                  ? 'Retest saved • Completed ✓ (previous history preserved)'
+                  : 'Result saved • Marked as Completed ✓',
+            ),
+            backgroundColor: AppColors.completedGreenDark,
           ),
         );
       var popped = 0;
-      Navigator.of(context).popUntil((route) => route.isFirst || popped++ >= 3);
+      Navigator.of(context).popUntil(
+        (route) => route.isFirst || popped++ >= widget.returnPopCount,
+      );
     } on FirebaseException catch (e) {
       if (!mounted) return;
       setState(() => _isSaving = false);
@@ -127,9 +140,7 @@ class _FitnessResultScreenState extends State<FitnessResultScreen> {
         widget.secondaryMetrics?['measurement_confidence'] as String?;
     final sitReachAccuracyValidated =
         widget.secondaryMetrics?['measurement_accuracy_validated'] == true;
-    final formattedValue = widget.unit == 'catches'
-        ? widget.resultValue.round().toString()
-        : widget.resultValue.toStringAsFixed(1);
+    final formattedValue = widget.resultValue.toStringAsFixed(1);
 
     return Scaffold(
       backgroundColor: AppColors.darkNavy,
@@ -258,6 +269,14 @@ class _FitnessResultScreenState extends State<FitnessResultScreen> {
                         ],
                       ),
                     ),
+                    if (widget.previousRecord != null) ...[
+                      const SizedBox(height: 12),
+                      _RetestComparisonBanner(
+                        previousRecord: widget.previousRecord!,
+                        newValue: widget.resultValue,
+                        unit: widget.unit,
+                      ),
+                    ],
                     if (widget.spec.id == 'sit_and_reach') ...[
                       const SizedBox(height: 12),
                       Container(
@@ -583,6 +602,88 @@ class _FitnessResultScreenState extends State<FitnessResultScreen> {
     final cleaned = raw.replaceAll('_', ' ');
     if (cleaned.isEmpty) return raw;
     return cleaned[0].toUpperCase() + cleaned.substring(1);
+  }
+}
+
+class _RetestComparisonBanner extends StatelessWidget {
+  const _RetestComparisonBanner({
+    required this.previousRecord,
+    required this.newValue,
+    required this.unit,
+  });
+
+  final FitnessAssessmentRecord previousRecord;
+  final double newValue;
+  final String unit;
+
+  @override
+  Widget build(BuildContext context) {
+    final diff = newValue - previousRecord.resultValue;
+    final formattedDiff =
+        '${diff >= 0 ? '+' : ''}${diff.toStringAsFixed(1)} $unit';
+    final changeText = diff.abs() < 0.05 ? 'No change' : formattedDiff;
+    final prevDate = previousRecord.formattedAssessedAt;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.cardNavy,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: AppColors.electricBlue.withValues(alpha: 0.55),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.refresh_rounded,
+                size: 16,
+                color: AppColors.electricBlueBright,
+              ),
+              const SizedBox(width: 6),
+              const Text(
+                'Retest Comparison',
+                style: TextStyle(
+                  color: AppColors.electricBlueBright,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                changeText,
+                style: const TextStyle(
+                  color: AppColors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Previous: ${previousRecord.formattedResult} ${previousRecord.unit}'
+            '${prevDate == null ? '' : ' • $prevDate'}',
+            style: const TextStyle(
+              color: AppColors.mutedWhite,
+              fontSize: 12.5,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Saving updates your latest result and keeps previous attempts in history.',
+            style: TextStyle(
+              color: AppColors.hintWhite,
+              fontSize: 11.5,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

@@ -55,17 +55,25 @@ def _compute_completion(uid: str, db) -> dict:
             .stream()
         )
 
+    valid_fitness_categories = {
+        "Explosive Power",
+        "Strength",
+        "Flexibility",
+        "Reaction Time",
+        "Balance",
+    }
     fitness_categories = {
         str((d.to_dict() or {}).get("category", "")).strip()
         for d in docs
+        if (d.to_dict() or {}).get("is_draft") is not True
     }
-    fitness_categories.discard("")
-    if not docs:
+    fitness_categories &= valid_fitness_categories
+    if not fitness_categories:
         fitness_pct = 0
-    elif len(fitness_categories) >= 4:
+    elif len(fitness_categories) >= 5:
         fitness_pct = 100
     else:
-        fitness_pct = min(99, max(1, round((len(fitness_categories) / 4) * 100)))
+        fitness_pct = min(99, max(1, round((len(fitness_categories) / 5) * 100)))
 
     performance_data = (perf_docs[0].to_dict() or {}) if perf_docs else {}
     performance_draft = (
